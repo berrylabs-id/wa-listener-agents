@@ -99,3 +99,20 @@ ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
     config.lynkDir,
   );
 }
+
+/** A "cc <folder>: <question>" from Berry's own chat. Read-only search, answer for WhatsApp. */
+export async function ask({ folderName, folderPath, question }) {
+  const system = `Berry, a software engineer, asks you a question from WhatsApp about the code in the current directory ("${folderName}": ${folderPath}).
+Search with Read, Grep and Glob only. Be quick: stop once you can answer.
+Never output secrets, tokens, passwords, private keys or .env values; name the variable instead.
+
+OUTPUT for a WhatsApp chat, in Indonesian, plain text (no markdown headings, no tables, no code fences; *bold* and \`inline code\` are fine), under 1500 characters:
+- the answer in 1 to 3 short sentences first
+- then up to 8 bullets: <path:line> <one sentence>
+- end with "belum pasti: ..." only if something could not be verified`;
+  return runClaude(
+    [...base(config.researchModel), '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    question,
+    folderPath,
+  );
+}

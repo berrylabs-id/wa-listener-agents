@@ -13,8 +13,8 @@ import { join } from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { respond, wanted } from './agent.js';
-import { config, loadContacts } from './config.js';
+import { ask, respond, wanted } from './agent.js';
+import { config, loadContacts, loadFolders } from './config.js';
 
 const AUTH_DIR = join(config.dataDir, 'auth');
 const SEEN_FILE = join(config.dataDir, 'seen.json');
@@ -123,11 +123,76 @@ async function handle({ contact, where, parts }) {
   log('sent to self', { chars: message.length });
 }
 
+// ---- Berry's own messages ------------------------------------------------------
+
+// A command older than this is stale: it was typed while the Mac was asleep and
+// whatever prompted it has likely moved on.
+const COMMAND_MAX_AGE_MS = 30 * 60_000;
+const COMMAND = /^cc\s+(?:([\w-]+)\s*:\s*)?([\s\S]+)$/i;
+
+const react = (key, text) => sock.sendMessage(key.remoteJid, { react: { text, key } }).catch(() => {});
+
+async function onOwnMessage(msg) {
+  const { key } = msg;
+  const chatJid = key.remoteJid ?? '';
+  const text = textOf(extractMessageContent(msg.message)).trim();
+
+  if (isJidGroup(chatJid) || !isMe(chatJid)) {
+    // Berry answered this chat himself, so a draft still waiting for the quiet
+    // gap is no longer wanted. A draft whose agent already started is still
+    // delivered: Berry decided that is fine.
+    const entry = pending.get(chatJid);
+    if (entry) {
+      clearTimeout(entry.timer);
+      pending.delete(chatJid);
+      log('cancelled: Berry replied', { name: entry.contact.name });
+    }
+    return;
+  }
+
+  // Message yourself. Only "cc ..." is a command; notes, links and the drafts
+  // this listener sends (they start with an emoji) never match.
+  const match = text.match(COMMAND);
+  if (!match || seen.has(key.id)) return;
+  if (Date.now() - Number(msg.messageTimestamp ?? 0) * 1000 > COMMAND_MAX_AGE_MS) return;
+  remember(key.id);
+
+  const folders = loadFolders();
+  const folderName = match[1]?.toLowerCase();
+  const folderPath = folderName ? folders.get(folderName) : undefined;
+  if (!folderPath) {
+    const names = [...folders.keys()].join(', ') || '(folders.json kosong)';
+    await sock.sendMessage(me.jid, {
+      text: `🤖 format: cc <folder>: <pertanyaan>\nfolder yang boleh: ${names}${folderName ? `\n"${folderName}" tidak ada di daftar` : ''}`,
+    });
+    return;
+  }
+
+  log('command', { folder: folderName, chars: match[2].length });
+  await react(key, '⏳');
+  queue = queue
+    .then(async () => {
+      let answer;
+      try {
+        answer = await ask({ folderName, folderPath, question: match[2].trim() });
+        await react(key, '✅');
+      } catch (e) {
+        answer = `gagal: ${e.message.slice(0, 200)}`;
+        await react(key, '❌');
+      }
+      await sock.sendMessage(me.jid, { text: `🤖 *cc ${folderName}*\n\n${answer}` });
+      log('command answered', { folder: folderName, chars: answer.length });
+    })
+    .catch((e) => log('command failed', e.message));
+}
+
 // ---- incoming -----------------------------------------------------------------
 
 async function onMessage(msg) {
   const { key } = msg;
-  if (!key?.id || key.fromMe || seen.has(key.id)) return;
+  if (!key?.id) return;
+  if (key.fromMe) return onOwnMessage(msg);
+  if (seen.has(key.id)) return;
   const ageMs = Date.now() - Number(msg.messageTimestamp ?? 0) * 1000;
   if (ageMs > config.maxMessageAgeMs) return;
 
@@ -217,7 +282,10 @@ async function start() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    // "notify" is live. "append" is what arrived while this device was offline
+    // (and our own sends, which onOwnMessage ignores). Both count: a question
+    // sent while the Mac slept still deserves a draft.
+    if (type !== 'notify' && type !== 'append') return;
     for (const msg of messages) {
       await onMessage(msg).catch((e) => log('message error', e.message));
     }

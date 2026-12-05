@@ -29,6 +29,22 @@ export function loadContacts() {
   return lastGood;
 }
 
+const FOLDERS_FILE = join(ROOT, 'folders.json');
+
+/**
+ * Folders a "cc <name>: ..." command may search, by short name. Read on every
+ * command. Anything not listed here is refused, so a command cannot point the
+ * agent at ~/.ssh or the WhatsApp login.
+ */
+export function loadFolders() {
+  try {
+    const raw = JSON.parse(readFileSync(FOLDERS_FILE, 'utf8'));
+    return new Map(Object.entries(raw).map(([name, path]) => [name.toLowerCase(), String(path).replace(/^~(?=\/)/, homedir())]));
+  } catch {
+    return new Map();
+  }
+}
+
 export const config = {
   root: ROOT,
   dataDir: join(ROOT, 'data'),
