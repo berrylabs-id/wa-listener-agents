@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { ask, respond, wanted } from './agent.js';
+import { ask, respond, splitReply, wanted } from './agent.js';
 import { config, loadContacts, loadFolders } from './config.js';
 
 const AUTH_DIR = join(config.dataDir, 'auth');
@@ -99,28 +99,34 @@ async function handle({ contact, where, parts }) {
   const origin = where.kind === 'group' ? `grup ${where.name}` : 'chat pribadi';
   log('job', { name: contact.name, where: where.kind, bubbles: parts.length, chars: text.length });
 
-  let body;
+  let reply;
   try {
     if (!(await wanted({ contact, text, quoted }))) {
       log('skip: outside filter', { name: contact.name });
       return;
     }
     log('respond');
-    body = await respond({ contact, text, quoted, where: origin });
+    reply = splitReply(await respond({ contact, text, quoted, where: origin }));
   } catch (e) {
     log('agent error', e.message);
-    body = `agent gagal: ${e.message.slice(0, 200)}`;
+    reply = { draft: '', notes: `agent gagal: ${e.message.slice(0, 200)}` };
   }
 
   const quotedLines = text
     .split('\n')
     .map((l) => `> ${l}`)
     .join('\n');
-  const message = `🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${body}`;
+  // Three bubbles so the middle one can be copied as is: what came in, the reply
+  // to send, and the notes behind it.
+  const bubbles = [
+    `🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${reply.draft ? 'draft balasan:' : 'tidak ada draft'}`,
+    reply.draft,
+    reply.notes,
+  ].filter(Boolean);
   // Sent to the phone-number address, not the LID: shapa-wa measured LID sends
   // staying at "sent" forever while phone-number sends were delivered.
-  await sock.sendMessage(me.jid, { text: message });
-  log('sent to self', { chars: message.length });
+  for (const text of bubbles) await sock.sendMessage(me.jid, { text });
+  log('sent to self', { bubbles: bubbles.length, chars: bubbles.join('').length });
 }
 
 // ---- Berry's own messages ------------------------------------------------------

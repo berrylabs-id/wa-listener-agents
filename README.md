@@ -9,7 +9,7 @@ Listens to Berry's WhatsApp for messages from chosen people. When a message matc
 3. Bubbles from the same chat are merged after 45 seconds of quiet. If Berry replies to that chat during those 45 seconds, the draft is cancelled. A draft whose agent already started is still delivered.
    Messages that arrived while the Mac was offline are handled too, up to 12 hours old.
 4. `filter` check: `"*"` responds to everything; otherwise a small model (Haiku, no tools) decides if the message matches.
-5. Claude Code runs in `LYNK_DIR` with **Read, Grep, Glob only** and **no MCP servers**, then the draft is sent to Message yourself.
+5. Claude Code runs in `LYNK_DIR` with **Read, Grep, Glob only** and **no MCP servers**. The result arrives in Message yourself as three bubbles: the incoming message ending in "draft balasan:", the draft alone (ready to copy), and the technical notes (only when there are any).
 
 ## Add a person
 
