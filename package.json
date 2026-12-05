@@ -1,0 +1,20 @@
+{
+  "name": "wa-listener-agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Listens to WhatsApp messages from chosen people and asks Claude Code to research them; results go to Message yourself.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "check": "node --test src/*.test.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

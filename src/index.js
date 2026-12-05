@@ -1,0 +1,227 @@
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  extractMessageContent,
+  isJidGroup,
+  isLidUser,
+  jidNormalizedUser,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import qrTerminal from 'qrcode-terminal';
+import { respond, wanted } from './agent.js';
+import { config, loadContacts } from './config.js';
+
+const AUTH_DIR = join(config.dataDir, 'auth');
+const SEEN_FILE = join(config.dataDir, 'seen.json');
+const QR_FILE = join(config.dataDir, 'qr.png');
+
+mkdirSync(AUTH_DIR, { recursive: true });
+// The auth folder is a full login to Berry's WhatsApp.
+chmodSync(config.dataDir, 0o700);
+chmodSync(AUTH_DIR, 0o700);
+
+// Message text is never logged, only ids and sizes: the log file outlives the chat.
+const log = (...parts) => console.log(new Date().toISOString(), ...parts);
+
+const notify = (title, body) =>
+  execFile('osascript', ['-e', `display notification ${JSON.stringify(body)} with title ${JSON.stringify(title)}`], () => {});
+
+// Remembered across restarts so a reconnect that redelivers a message does not
+// run the agent twice on it.
+const seen = new Set(existsSync(SEEN_FILE) ? JSON.parse(readFileSync(SEEN_FILE, 'utf8')) : []);
+const remember = (id) => {
+  seen.add(id);
+  writeFileSync(SEEN_FILE, JSON.stringify([...seen].slice(-1000)));
+};
+
+/** Phone number (digits) or LID user part, without device or server. */
+const userOf = (jid) => (jid ? jidNormalizedUser(jid).split('@')[0].split(':')[0] : '');
+
+let sock;
+let me = { phone: '', lid: '', jid: '' };
+const groupNames = new Map();
+
+/** The sender's phone number, resolving a LID address when WhatsApp used one. */
+async function senderPhone(jid, alt) {
+  if (alt?.endsWith('@s.whatsapp.net')) return userOf(alt);
+  if (jid?.endsWith('@s.whatsapp.net')) return userOf(jid);
+  if (jid && isLidUser(jid)) {
+    const pn = await sock.signalRepository.lidMapping.getPNForLID(jid).catch(() => null);
+    return pn ? userOf(pn) : '';
+  }
+  return '';
+}
+
+const isMe = (jid) => !!jid && [me.phone, me.lid].includes(userOf(jid));
+
+function textOf(content) {
+  return (
+    content?.conversation ||
+    content?.extendedTextMessage?.text ||
+    content?.imageMessage?.caption ||
+    content?.videoMessage?.caption ||
+    content?.documentMessage?.caption ||
+    ''
+  );
+}
+
+function contextOf(content) {
+  if (!content) return undefined;
+  const key = Object.keys(content).find((k) => content[k]?.contextInfo);
+  return key ? content[key].contextInfo : undefined;
+}
+
+// ---- batching: one job per chat after a quiet gap -----------------------------
+
+const pending = new Map(); // chatJid -> { contact, where, parts: [], timer }
+let queue = Promise.resolve();
+
+function collect(chatJid, contact, where, part) {
+  const entry = pending.get(chatJid) ?? { contact, where, parts: [] };
+  entry.parts.push(part);
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    pending.delete(chatJid);
+    // One agent at a time: two parallel runs would fight over the Mac and the quota.
+    queue = queue.then(() => handle(entry)).catch((e) => log('job failed', e.message));
+  }, config.batchQuietMs);
+  pending.set(chatJid, entry);
+}
+
+async function handle({ contact, where, parts }) {
+  const text = parts.map((p) => p.text).join('\n');
+  const quoted = parts.find((p) => p.quoted)?.quoted ?? '';
+  const origin = where.kind === 'group' ? `grup ${where.name}` : 'chat pribadi';
+  log('job', { name: contact.name, where: where.kind, bubbles: parts.length, chars: text.length });
+
+  let body;
+  try {
+    if (!(await wanted({ contact, text, quoted }))) {
+      log('skip: outside filter', { name: contact.name });
+      return;
+    }
+    log('respond');
+    body = await respond({ contact, text, quoted, where: origin });
+  } catch (e) {
+    log('agent error', e.message);
+    body = `agent gagal: ${e.message.slice(0, 200)}`;
+  }
+
+  const quotedLines = text
+    .split('\n')
+    .map((l) => `> ${l}`)
+    .join('\n');
+  const message = `🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${body}`;
+  // Sent to the phone-number address, not the LID: shapa-wa measured LID sends
+  // staying at "sent" forever while phone-number sends were delivered.
+  await sock.sendMessage(me.jid, { text: message });
+  log('sent to self', { chars: message.length });
+}
+
+// ---- incoming -----------------------------------------------------------------
+
+async function onMessage(msg) {
+  const { key } = msg;
+  if (!key?.id || key.fromMe || seen.has(key.id)) return;
+  const ageMs = Date.now() - Number(msg.messageTimestamp ?? 0) * 1000;
+  if (ageMs > config.maxMessageAgeMs) return;
+
+  const chatJid = key.remoteJid ?? '';
+  const group = isJidGroup(chatJid);
+  const phone = group ? await senderPhone(key.participant, key.participantAlt) : await senderPhone(chatJid, key.remoteJidAlt);
+  const contact = loadContacts().get(phone);
+  if (!contact) return;
+
+  const content = extractMessageContent(msg.message);
+  const text = textOf(content).trim();
+  if (!text) return;
+  const ctx = contextOf(content);
+
+  if (group) {
+    // In a group only what is aimed at Berry counts: an @mention, or a reply to
+    // one of his messages. Everything else in the group is someone else's thread.
+    const mentioned = (ctx?.mentionedJid ?? []).some(isMe);
+    const repliedToMe = isMe(ctx?.participant);
+    if (!mentioned && !repliedToMe) return;
+  }
+
+  remember(key.id);
+  let where = { kind: 'direct' };
+  if (group) {
+    if (!groupNames.has(chatJid)) {
+      const meta = await sock.groupMetadata(chatJid).catch(() => null);
+      groupNames.set(chatJid, meta?.subject ?? 'tanpa nama');
+    }
+    where = { kind: 'group', name: groupNames.get(chatJid) };
+  }
+  const quoted = textOf(extractMessageContent(ctx?.quotedMessage)).slice(0, 300);
+  log('matched', { id: key.id, name: contact.name, where: where.kind, chars: text.length });
+  collect(chatJid, contact, where, { text, quoted });
+}
+
+// ---- connection ---------------------------------------------------------------
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  sock = makeWASocket({
+    // No `version`: shapa-wa found that announcing the latest WhatsApp version
+    // from a library built for an older protocol breaks the handshake (408s).
+    // That is also why the library itself is 7.0.2 and not shapa-wa's rc14:
+    // on 2026-12-05 rc14's built-in version got 405 on every fresh pairing,
+    // while 7.0.2's built-in version got a QR.
+    auth: state,
+    // Baileys logs pairing key material at info level. Keep it silent.
+    logger: pino({ level: 'silent' }),
+    // Online presence would pull notifications away from Berry's phone.
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    browser: Browsers.macOS('wa-listener-agents'),
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (qr) {
+      qrTerminal.generate(qr, { small: true });
+      await QRCode.toFile(QR_FILE, qr, { margin: 4, width: 512 });
+      execFile('open', [QR_FILE], () => {});
+      notify('wa-listener-agents', 'Scan the QR: WhatsApp > Linked devices > Link a device');
+      log('qr ready', QR_FILE);
+    }
+    if (connection === 'open') {
+      me = {
+        phone: userOf(sock.user?.id),
+        lid: userOf(sock.user?.lid),
+        jid: jidNormalizedUser(sock.user?.id),
+      };
+      log('connected', { watching: [...loadContacts().values()].map((c) => c.name) });
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      if (code === DisconnectReason.loggedOut || code === DisconnectReason.forbidden) {
+        // The device was removed from the phone. Old creds would fail forever,
+        // so move them aside; the next start asks for a fresh QR.
+        renameSync(AUTH_DIR, `${AUTH_DIR}.removed-${Date.now()}`);
+        notify('wa-listener-agents', 'WhatsApp unlinked this device. A new QR will be needed.');
+        log('logged out', code);
+        process.exit(2);
+      }
+      log('connection closed, reconnecting', code);
+      setTimeout(start, 5_000);
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const msg of messages) {
+      await onMessage(msg).catch((e) => log('message error', e.message));
+    }
+  });
+}
+
+start();

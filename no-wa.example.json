@@ -1,0 +1,7 @@
+[
+  {
+    "name": "<name as in the chat-with-berry skill, e.g. Alex>",
+    "phone": "<country code + number, digits only, e.g. 6281234567890>",
+    "filter": "<what to respond to, in plain words; \"*\" = respond to everything>"
+  }
+]

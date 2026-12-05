@@ -1,0 +1,52 @@
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const env = (key, fallback) => process.env[key] ?? fallback;
+const ROOT = resolve(import.meta.dirname, '..');
+const CONTACTS_FILE = join(ROOT, 'no-wa.json');
+
+/**
+ * The people to listen to, keyed by phone digits. Read again on every message,
+ * so editing no-wa.json needs no restart. The phone number is the identity: a
+ * display name is never trusted, because anyone can give themselves any display name.
+ * A broken file keeps the last good list instead of silently listening to nobody.
+ */
+let lastGood = new Map();
+export function loadContacts() {
+  try {
+    const list = JSON.parse(readFileSync(CONTACTS_FILE, 'utf8'));
+    const map = new Map();
+    for (const c of list) {
+      const phone = String(c.phone ?? '').replace(/\D/g, '');
+      if (!phone || !c.name) continue;
+      map.set(phone, { name: String(c.name), phone, filter: String(c.filter ?? '*').trim() || '*' });
+    }
+    lastGood = map;
+  } catch (e) {
+    console.error(new Date().toISOString(), 'no-wa.json unreadable, keeping previous list:', e.message);
+  }
+  return lastGood;
+}
+
+export const config = {
+  root: ROOT,
+  dataDir: join(ROOT, 'data'),
+  lynkDir: env('LYNK_DIR', join(homedir(), 'Sites/lynk')),
+  claudeBin: env('CLAUDE_BIN', join(homedir(), '.local/bin/claude')),
+  styleSkill: env('STYLE_SKILL', join(homedir(), '.claude-lynk/skills/chat-with-berry/SKILL.md')),
+  classifyModel: env('CLASSIFY_MODEL', 'haiku'),
+  researchModel: env('RESEARCH_MODEL', ''),
+  // People often send a thought as several bubbles in a row. Waiting for a quiet
+  // gap turns them into one question instead of three half-questions.
+  batchQuietMs: Number(env('BATCH_QUIET_MS', 45_000)),
+  agentTimeoutMs: Number(env('AGENT_TIMEOUT_MS', 600_000)),
+  // Messages that arrive late after the Mac slept are still worth answering,
+  // but not last week's.
+  maxMessageAgeMs: Number(env('MAX_MESSAGE_AGE_MS', 12 * 3600_000)),
+};
+
+if (loadContacts().size === 0) {
+  console.error('no-wa.json is missing or empty. Copy no-wa.example.json and fill it in.');
+  process.exit(1);
+}

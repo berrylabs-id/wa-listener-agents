@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.bear.wa-listener-agents</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/node</string>
+		<string>--env-file-if-exists=.env</string>
+		<string>src/index.js</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/bear/Sites/wa-listener-agents</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/Users/bear/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>HOME</key>
+		<string>/Users/bear</string>
+		<key>CLAUDE_CONFIG_DIR</key>
+		<string>/Users/bear/.claude-lynk</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/bear/Library/Logs/wa-listener-agents.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/bear/Library/Logs/wa-listener-agents.log</string>
+</dict>
+</plist>
