@@ -94,20 +94,41 @@ function note(chat, id, who, text) {
   chatLog.set(chat, lines.slice(-CHAT_KEEP));
 }
 
-/** Earlier lines of a chat (the batch being answered left out), plus Berry's review comments on PRs linked there. */
-async function chatContext(chat, skipIds) {
+// PR links each person sent, on disk so a restart does not lose which PR a
+// follow-up is about. Links only, never chat text.
+const PRS_FILE = join(config.dataDir, 'recent-prs.json');
+const PR_TTL_MS = 3 * 24 * 3600_000;
+const recentPrs = existsSync(PRS_FILE) ? JSON.parse(readFileSync(PRS_FILE, 'utf8')) : {}; // phone -> [{ url, at }]
+
+function rememberPrs(phone, urls) {
+  if (!urls.length) return;
+  const keep = (recentPrs[phone] ?? []).filter((p) => !urls.includes(p.url) && Date.now() - p.at < PR_TTL_MS);
+  recentPrs[phone] = [...keep, ...urls.map((url) => ({ url, at: Date.now() }))].slice(-5);
+  writeFileSync(PRS_FILE, JSON.stringify(recentPrs));
+}
+
+/**
+ * Earlier lines of a chat (the batch being answered left out), plus Berry's
+ * review comments on the PRs this person sent lately, with the code they sit on.
+ */
+async function chatContext(chat, skipIds, phone) {
   const lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && Date.now() - l.at < CHAT_TTL_MS);
-  if (!lines.length) return '';
-  const history = lines.map((l) => `${l.who}: ${l.text}`).join('\n');
-  const urls = [...new Set(lines.flatMap((l) => prLinks(l.text)))].slice(-3);
+  const urls = [
+    ...new Set([...(recentPrs[phone] ?? []).filter((p) => Date.now() - p.at < PR_TTL_MS).map((p) => p.url), ...lines.flatMap((l) => prLinks(l.text))]),
+  ].slice(-3);
   const reviews = [];
   for (const url of urls) {
     const [, owner, repo, n] = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
-    const jq = `.[] | select(.user.login == "${config.ghUser}") | "- \\(.path):\\(.line // .original_line // "") \\(.body)"`;
+    const jq = `.[] | select(.user.login == "${config.ghUser}") | "--- \\(.path):\\(.line // .original_line // "")\n\\(.diff_hunk | split("\n") | .[-6:] | join("\n"))\nBerry: \\(.body)"`;
     const out = await gh(['api', `repos/${owner}/${repo}/pulls/${n}/comments`, '--paginate', '--jq', jq]).catch(() => '');
-    if (out.trim()) reviews.push(`${url}\n${out.trim().slice(0, 3000)}`);
+    const title = await gh(['pr', 'view', url, '--json', 'title', '--jq', '.title']).catch(() => '');
+    reviews.push(`PR ${url} — repo folder ${repo}/ — "${title.trim()}"\n${out.trim().slice(0, 4000) || '(no inline comments from Berry)'}`);
   }
-  return `${history}${reviews.length ? `\n\n=== Berry's review comments on PRs linked above ===\n${reviews.join('\n\n')}` : ''}`;
+  const parts = [];
+  if (lines.length) parts.push(`=== Earlier chat ===\n${lines.map((l) => `${l.who}: ${l.text}`).join('\n')}`);
+  if (reviews.length)
+    parts.push(`=== PRs this person sent lately, with Berry's review comments (code snippet from the PR diff, then the comment). Questions about "this", a field, a role or a fix are most likely about these; search that repo folder first ===\n${reviews.join('\n\n')}`);
+  return parts.join('\n\n');
 }
 
 // ---- batching: one job per chat after a quiet gap -----------------------------
@@ -142,7 +163,7 @@ async function handle({ contact, where, parts }) {
     .join('\n');
   log('job', { name: contact.name, where: where.kind, bubbles: parts.length, chars: text.length });
   const chatKey = where.kind === 'group' ? last.key.remoteJid : contact.phone;
-  const context = await chatContext(chatKey, new Set(parts.map((p) => p.msg?.key?.id)));
+  const context = await chatContext(chatKey, new Set(parts.map((p) => p.msg?.key?.id)), contact.phone);
 
   // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model.
   const quick = where.send ? quickReply(contact, where, text, quoted) : '';
@@ -515,6 +536,7 @@ async function onMessage(msg) {
   if (!text) return;
   const ctx = contextOf(content);
   note(group ? chatJid : phone, key.id, contact.name, text);
+  rememberPrs(phone, prLinks(text));
 
   const prUrls = contact.prReview ? prLinks(text) : [];
   let where = { kind: 'direct', send: true };
