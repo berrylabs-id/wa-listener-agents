@@ -232,17 +232,48 @@ function reviewSlot(job) {
   });
 }
 
+// One chat answer and one team-chat notify per batch: every PR a person sends
+// while earlier ones are still queued or running is reported together.
+const reviewBatches = new Map(); // chat|phone -> { open, msg, done: [{ url, clean }] }
+
 function scheduleReviews(contact, where, parts) {
   const msg = parts.at(-1).msg ?? null;
+  const key = `${where.name ?? msg?.key.remoteJid ?? 'control'}|${contact.phone}`;
   for (const url of new Set(parts.flatMap((p) => p.prUrls ?? []))) {
     if (inReview.has(url)) continue;
     inReview.add(url);
+    const batch = reviewBatches.get(key) ?? { open: 0, msg, done: [] };
+    reviewBatches.set(key, batch);
+    batch.open++;
+    if (msg) batch.msg = msg;
     reviewSlot(() => runReview(contact, where, msg, url))
+      .then((r) => r && batch.done.push(r))
       .catch((e) => {
         log('review failed', e.message);
         return sock.sendMessage(me.jid, { text: `🧪 *review* ${url}\ngagal: ${e.message.slice(0, 200)}` }).catch(() => {});
       })
-      .finally(() => inReview.delete(url));
+      .finally(() => {
+        inReview.delete(url);
+        if (--batch.open === 0) {
+          reviewBatches.delete(key);
+          reportBatch(contact, where, batch).catch((e) => log('review report failed', e.message));
+        }
+      });
+  }
+}
+
+async function reportBatch(contact, where, { msg, done }) {
+  if (!done.length) return;
+  const flagged = done.filter((r) => !r.clean).map((r) => r.url);
+  const mode = where.kind === 'group' ? where.prReview || 'reply' : 'reply';
+  if (msg && mode !== 'block-first' && !where.reactOnly && where.send) {
+    await typeAndSend(msg.key.remoteJid, [flagged.length ? contact.reviewDone.comments : contact.reviewDone.clean], { quoted: msg });
+  }
+  // Findings in a review group: tell the author in the team chat, mentioning them.
+  const notifyConf = where.notifyGroup && loadConfig().groups.get(where.notifyGroup.toLowerCase());
+  if (flagged.length && notifyConf?.send && contact.reviewDone.notify) {
+    const r = await postToGroup(notifyConf, `${contact.reviewDone.notify}\n${flagged.join('\n')}`, contact.phone).catch((e) => ({ ok: false, error: e.message }));
+    if (!r.ok) log('review notify failed', r.error);
   }
 }
 
@@ -281,18 +312,11 @@ async function runReview(contact, where, msg, url) {
   }
   const clean = result.comments === 0;
   await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
-  if (!msg) {
-    // Started from the control socket: no chat message to answer.
-  } else if (mode === 'block-first' || where.reactOnly) await react(msg.key, '👍');
-  else if (where.send) await typeAndSend(msg.key.remoteJid, [clean ? contact.reviewDone.clean : contact.reviewDone.comments], { quoted: msg });
-  // Findings in a review group: tell the author in the team chat, mentioning them.
-  const notifyConf = where.notifyGroup && loadConfig().groups.get(where.notifyGroup.toLowerCase());
-  if (!clean && notifyConf?.send && contact.reviewDone.notify) {
-    const r = await postToGroup(notifyConf, `${contact.reviewDone.notify}\n${url}`, contact.phone).catch((e) => ({ ok: false, error: e.message }));
-    if (!r.ok) log('review notify failed', r.error);
-  }
+  // Reacts stay per message; text answers and notifies go out per batch (reportBatch).
+  if (msg && (mode === 'block-first' || where.reactOnly)) await react(msg.key, '👍');
   log('review done', { url, comments: result.comments });
   await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
+  return { url, clean };
 }
 
 // Shapes that look like a credential. The agent cannot read the credential files
