@@ -173,10 +173,46 @@ async function replyToSender(contact, where, parts, draft) {
     .map((l) => l.trim())
     .filter(Boolean)
     .slice(0, 3);
-  for (const [i, text] of lines.entries()) {
-    await sock.sendMessage(to, { text }, where.kind === 'group' && i === 0 ? { quoted: last } : undefined);
-  }
+  await typeAndSend(to, lines, where.kind === 'group' ? { quoted: last } : undefined);
   log('replied to sender', { name: contact.name, where: where.kind, bubbles: lines.length });
+}
+
+// ---- sending like a person ------------------------------------------------------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * How long "typing..." shows before a bubble: a short think, then about 25
+ * characters a second, capped so a long bubble does not stall for a minute.
+ * ±20% jitter so a burst of bubbles does not tick like a metronome.
+ */
+function typingMs(text) {
+  const ms = Math.min(700 + text.length * 40, 8_000);
+  return Math.round(ms * (0.8 + Math.random() * 0.4));
+}
+
+/**
+ * Sends bubbles to someone else one at a time, each after a "typing..." pause
+ * sized to its length, so two answers do not land in the same second.
+ * Presence goes back to unavailable at the end: staying online would pull
+ * notifications away from Berry's phone.
+ */
+async function typeAndSend(jid, texts, firstOptions) {
+  const ids = [];
+  try {
+    await sock.sendPresenceUpdate('available').catch(() => {});
+    for (const [i, text] of texts.entries()) {
+      await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+      await sleep(typingMs(text));
+      await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+      const sent = await sock.sendMessage(jid, { text }, i === 0 ? firstOptions : undefined);
+      ids.push(sent?.key?.id);
+      if (i < texts.length - 1) await sleep(400 + Math.random() * 800);
+    }
+  } finally {
+    await sock.sendPresenceUpdate('unavailable').catch(() => {});
+  }
+  return ids;
 }
 
 // ---- Berry's own messages ------------------------------------------------------
@@ -318,9 +354,9 @@ async function sendToContact({ to, text, dryRun }) {
   if (dryRun) return { ok: true, dryRun: true, name: match.name, phone };
 
   // Phone-number address, not LID: see the note in handle().
-  const sent = await sock.sendMessage(`${phone}@s.whatsapp.net`, { text: body });
-  log('sent to contact', { id: sent?.key?.id, chars: body.length });
-  return { ok: true, name: match.name, phone, id: sent?.key?.id };
+  const [id] = await typeAndSend(`${phone}@s.whatsapp.net`, [body]);
+  log('sent to contact', { id, chars: body.length });
+  return { ok: true, name: match.name, phone, id };
 }
 
 /**

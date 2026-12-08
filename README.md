@@ -61,6 +61,7 @@ npm run send -- --resync                           # fetch the contact list agai
 - The target must be **exactly one** saved contact name (case-insensitive). `fajar` with seven Fajars is refused and the candidates are listed; a phone number of a saved contact also works.
 - Push names (what people call themselves) are never a target, only names Berry saved.
 - One bubble per call, up to 4000 characters. Sent to the phone-number address.
+- Every bubble to another person (here and in `"reply": "sender"`) shows "typing..." first: 0.7 s plus 40 ms per character, capped at 8 s, ±20% jitter, and a short gap between bubbles. Presence goes back to unavailable afterwards so the phone keeps its notifications.
 
 ## Run
 
