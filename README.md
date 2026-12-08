@@ -6,7 +6,7 @@ Listens to Berry's WhatsApp for messages from chosen people and groups, all list
 
 1. Baileys links as a device on Berry's WhatsApp and receives messages live.
 2. Only senders listed in `no-wa.json` count, matched by phone number. In groups, only their messages that @mention Berry or reply to him, plus PR links in a group with `prReview`.
-3. Bubbles from the same person in the same chat are merged after 45 seconds of quiet. If Berry replies to that chat during those 45 seconds, the draft is cancelled. A draft whose agent already started is still delivered.
+3. Bubbles from the same person in the same chat are merged after 10 seconds of quiet. If Berry replies to that chat during those 10 seconds, the draft is cancelled. A draft whose agent already started is still delivered.
    Messages that arrived while the Mac was offline are handled too, up to 12 hours old.
 4. A matching `quick` entry answers at once without a model. Otherwise a small model with no tools picks the first `rules` entry that fits (a single `"*"` rule skips it); no fit means skip.
 5. For `self` and `sender`, Claude Code runs in `LYNK_DIR` with **Read, Grep, Glob only** and **no MCP servers**. Message yourself gets three bubbles: the incoming message ending in "draft balasan:", the draft alone (ready to copy), and the technical notes (only when there are any).

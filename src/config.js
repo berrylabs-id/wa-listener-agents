@@ -111,7 +111,7 @@ export const config = {
   effort: env('CLAUDE_EFFORT', ''),
   // People often send a thought as several bubbles in a row. Waiting for a quiet
   // gap turns them into one question instead of three half-questions.
-  batchQuietMs: Number(env('BATCH_QUIET_MS', 45_000)),
+  batchQuietMs: Number(env('BATCH_QUIET_MS', 10_000)),
   agentTimeoutMs: Number(env('AGENT_TIMEOUT_MS', 600_000)),
   // A code review plus a security audit on a big PR takes a while.
   reviewTimeoutMs: Number(env('REVIEW_TIMEOUT_MS', 45 * 60_000)),
