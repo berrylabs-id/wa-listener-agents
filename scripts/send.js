@@ -6,6 +6,7 @@
 //   npm run send -- --dry-run "Fajar OO" "isi"      resolve the contact, send nothing
 //   npm run send -- --find fajar                    list saved contacts matching a name
 //   npm run send -- --resync                        fetch the contact list from WhatsApp again
+//   npm run send -- --review <pr url> --as "alvin Lynkid" --group "PR Review"   re-run a review
 //   npm run send -- --groups                        list groups (✓ = listed in no-wa.json)
 //   npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid ..."
 //
@@ -41,6 +42,13 @@ let req;
 if (flag('--resync')) req = { cmd: 'resync' };
 else if (flag('--find')) req = { cmd: 'find', to: args.join(' ') };
 else if (flag('--groups')) req = { cmd: 'groups' };
+else if (flag('--review')) {
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args.splice(i, 2)[1] : undefined;
+  };
+  req = { cmd: 'review', as: opt('--as'), group: opt('--group'), url: args[0] };
+}
 else {
   const opt = (name) => {
     const i = args.indexOf(name);

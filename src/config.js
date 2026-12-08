@@ -103,6 +103,8 @@ export const config = {
   root: ROOT,
   dataDir: join(ROOT, 'data'),
   lynkDir: env('LYNK_DIR', join(homedir(), 'Sites/lynk')),
+  // Agents may read only below this folder; everything else is denied without a prompt.
+  readRoot: env('READ_ROOT', join(homedir(), 'Sites')),
   claudeBin: env('CLAUDE_BIN', join(homedir(), '.local/bin/claude')),
   styleSkill: env('STYLE_SKILL', join(homedir(), '.claude-lynk/skills/chat-with-berry/SKILL.md')),
   classifyModel: env('CLASSIFY_MODEL', 'haiku'),

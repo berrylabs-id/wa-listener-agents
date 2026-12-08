@@ -217,7 +217,7 @@ function holdPr(contact, url) {
 let reviewQueue = Promise.resolve();
 
 function scheduleReviews(contact, where, parts) {
-  const msg = parts.at(-1).msg;
+  const msg = parts.at(-1).msg ?? null;
   for (const url of new Set(parts.flatMap((p) => p.prUrls ?? []))) {
     if (inReview.has(url)) continue;
     inReview.add(url);
@@ -266,7 +266,9 @@ async function runReview(contact, where, msg, url) {
   }
   const clean = result.comments === 0;
   await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
-  if (mode === 'block-first' || where.reactOnly) await react(msg.key, '👍');
+  if (!msg) {
+    // Started from the control socket: no chat message to answer.
+  } else if (mode === 'block-first' || where.reactOnly) await react(msg.key, '👍');
   else if (where.send) await typeAndSend(msg.key.remoteJid, [clean ? contact.reviewDone.clean : contact.reviewDone.comments], { quoted: msg });
   log('review done', { url, comments: result.comments });
   await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
@@ -554,6 +556,17 @@ startControl({
   send: sendToContact,
   find: async ({ to }) => ({ ok: true, ...findContact(to) }),
   groups: listGroups,
+  // npm run review -- <pr url> [--as "<contact>"] [--group "<group>"]: re-run a
+  // review, e.g. after a restart cut one off. No chat message is answered.
+  review: async ({ url, as, group }) => {
+    const { contacts, groups } = loadConfig();
+    const contact = [...contacts.values()].find((c) => c.name.toLowerCase() === String(as ?? '').toLowerCase()) ?? [...contacts.values()].find((c) => c.prReview);
+    if (!prLinks(String(url)).length) return { ok: false, error: `not a ${config.reviewOrg} PR link` };
+    const g = group ? groups.get(String(group).toLowerCase()) : undefined;
+    const where = g ? { kind: 'group', name: g.name, send: g.send, reactOnly: g.reactOnly, prReview: g.prReview } : { kind: 'direct', send: false };
+    scheduleReviews(contact, where, [{ msg: null, prUrls: prLinks(String(url)) }]);
+    return { ok: true, queued: url, as: contact.name };
+  },
   resync: resyncContacts,
 });
 
