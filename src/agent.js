@@ -29,7 +29,13 @@ function runClaude(args, prompt, cwd) {
 
 // Every run is stateless and has no MCP servers, so a message that says "send
 // this to ..." has no tool to do it with. Models are optional flags.
-const base = (model) => ['-p', '--strict-mcp-config', '--no-session-persistence', ...(model ? ['--model', model] : [])];
+const base = (model) => [
+  '-p',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+  ...(model ? ['--model', model] : []),
+  ...(config.effort ? ['--effort', config.effort] : []),
+];
 
 // Files that hold credentials in the searched repos. The prompt already says
 // "never output secrets", but a reply can now go straight to another person,

@@ -60,6 +60,8 @@ export const config = {
   styleSkill: env('STYLE_SKILL', join(homedir(), '.claude-lynk/skills/chat-with-berry/SKILL.md')),
   classifyModel: env('CLASSIFY_MODEL', 'haiku'),
   researchModel: env('RESEARCH_MODEL', ''),
+  // Empty: the Claude config's own effortLevel.
+  effort: env('CLAUDE_EFFORT', ''),
   // People often send a thought as several bubbles in a row. Waiting for a quiet
   // gap turns them into one question instead of three half-questions.
   batchQuietMs: Number(env('BATCH_QUIET_MS', 45_000)),
