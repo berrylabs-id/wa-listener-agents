@@ -4,6 +4,7 @@
       "name": "<exact group subject>",
       "send": true,
       "reactOnly": false,
+      "notifyGroup": "<optional group that hears about review findings>",
       "prReview": "block-first | reply | (omit)",
       "note": "<optional, for humans>"
     }
@@ -21,7 +22,7 @@
       ],
       "prReview": false,
       "reviewNote": "<optional: language and tone for PR comments>",
-      "reviewDone": { "hold": "direview code dulu yaa", "comments": "done review, ada komentar", "clean": "done review, aman" }
+      "reviewDone": { "hold": "direview code dulu yaa", "notify": "ada komentar di PR @{mention}", "comments": "done review, ada komentar", "clean": "done review, aman" }
     }
   ]
 }

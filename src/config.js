@@ -49,6 +49,8 @@ function parseContact(c) {
     prReview: c.prReview === true,
     reviewDone: {
       hold: c.reviewDone?.hold ?? 'direview code dulu yaa',
+      // Text for the notifyGroup message; "@{mention}" becomes a mention of this person.
+      notify: String(c.reviewDone?.notify ?? '').trim(),
       comments: c.reviewDone?.comments ?? 'done review, ada komentar',
       clean: c.reviewDone?.clean ?? 'done review, aman',
     },
@@ -74,6 +76,8 @@ export function loadConfig() {
         send: g.send === true,
         // Automatic answers here are a 👍 react, never a text bubble.
         reactOnly: g.reactOnly === true,
+        // After a review with findings, the author is told in this group (mentioned).
+        notifyGroup: String(g.notifyGroup ?? '').trim(),
         prReview: ['block-first', 'reply'].includes(g.prReview) ? g.prReview : '',
       });
     }

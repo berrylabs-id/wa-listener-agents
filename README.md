@@ -74,7 +74,7 @@ A PR link (`github.com/<REVIEW_ORG>/...`) from a contact with `"prReview": true`
 1. `block-first` groups (PR Review): request changes at once with `reviewDone.hold`, so the PR is not merged mid-review.
 2. `claude -p` runs `/code-review xhigh --comment` and then `agent-security`, both posting inline comments. It ends with `@@RESULT comments=<n>`.
 3. The listener decides: 0 comments -> approve (`reviewDone.clean`); otherwise request changes (`reviewDone.comments`). No `@@RESULT` (timeout, crash, ignored format) -> nothing is approved, Berry is told.
-4. Chat: `block-first` -> a 👍 on the request; `reply` groups and direct chats -> the `reviewDone` text, quoting the request. Message yourself always gets the result and a one-line summary.
+4. Chat: `block-first` -> a 👍 on the request, and with findings the group's `notifyGroup` gets `reviewDone.notify` + the PR link, mentioning the author (`@{mention}`); `reply` groups and direct chats -> the `reviewDone` text, quoting the request. Message yourself always gets the result and a one-line summary.
 
 The review agent reads untrusted PR code, so it runs in `dontAsk` mode with Skill, Agent, Read, Grep, Glob and `Bash(gh *)` only, without hooks, with no GitHub token in its environment. `gh` resolves to `bin/gh` -> `scripts/gh-guard.js`, which allows `pr view|diff|checks`, comment-only reviews, PR/issue comments and GET calls inside `REVIEW_ORG`, and refuses merge, approve, request changes, other orgs, file uploads and `auth`. The token is fetched inside the guard per call. `WA_REVIEW_DRY=1` prints guarded writes instead of running them.
 

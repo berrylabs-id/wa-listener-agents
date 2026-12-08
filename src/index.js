@@ -285,6 +285,12 @@ async function runReview(contact, where, msg, url) {
     // Started from the control socket: no chat message to answer.
   } else if (mode === 'block-first' || where.reactOnly) await react(msg.key, '👍');
   else if (where.send) await typeAndSend(msg.key.remoteJid, [clean ? contact.reviewDone.clean : contact.reviewDone.comments], { quoted: msg });
+  // Findings in a review group: tell the author in the team chat, mentioning them.
+  const notifyConf = where.notifyGroup && loadConfig().groups.get(where.notifyGroup.toLowerCase());
+  if (!clean && notifyConf?.send && contact.reviewDone.notify) {
+    const r = await postToGroup(notifyConf, `${contact.reviewDone.notify}\n${url}`, contact.phone).catch((e) => ({ ok: false, error: e.message }));
+    if (!r.ok) log('review notify failed', r.error);
+  }
   log('review done', { url, comments: result.comments });
   await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
 }
@@ -461,7 +467,7 @@ async function onMessage(msg) {
     // Groups missing from no-wa.json still reach Berry as drafts, but nothing is
     // ever sent into them.
     const g = loadConfig().groups.get(name.toLowerCase());
-    where = { kind: 'group', name, send: !!g?.send, reactOnly: !!g?.reactOnly, prReview: g?.prReview ?? '' };
+    where = { kind: 'group', name, send: !!g?.send, reactOnly: !!g?.reactOnly, prReview: g?.prReview ?? '', notifyGroup: g?.notifyGroup ?? '' };
     // Otherwise only what is aimed at Berry counts: an @mention, or a reply to
     // one of his messages. A PR link in a review group is aimed at him too.
     const mentioned = (ctx?.mentionedJid ?? []).some(isMe);
@@ -500,27 +506,12 @@ async function sendToContact({ to, group, mention, text, dryRun }) {
   if (group) {
     const conf = groups.get(String(group).toLowerCase());
     if (!conf?.send) return { ok: false, error: `group "${group}" is not in no-wa.json with "send": true` };
-    const all = Object.values(await sock.groupFetchAllParticipating());
-    const g = all.filter((x) => x.subject?.toLowerCase() === conf.name.toLowerCase());
-    if (g.length !== 1) return { ok: false, error: `${g.length} groups named "${conf.name}"` };
-    const mentions = [];
-    if (mention) {
-      const phone = await phoneOf(mention);
-      if (!phone) return { ok: false, error: `no single saved contact named "${mention}"` };
-      // LID groups address members by LID: mention whatever id the group uses.
-      const member = g[0].participants.find((p) => [p.id, p.phoneNumber, p.jid].some((j) => j && userOf(j) === phone));
-      if (!member) return { ok: false, error: `${mention} is not in ${conf.name}` };
-      const tag = `@${mention}`;
-      if (!body.includes(tag)) return { ok: false, error: `text must contain "${tag}"` };
-      body = body.replaceAll(tag, `@${userOf(member.id)}`);
-      mentions.push(member.id);
-    }
-    if (dryRun) return { ok: true, dryRun: true, group: conf.name, mentions: mentions.length };
-    const [id] = await typeAndSend(g[0].id, [body], undefined, mentions);
-    log('sent to group', { id, chars: body.length, mentions: mentions.length });
-    return { ok: true, group: conf.name, id };
+    const phone = mention ? await phoneOf(mention) : '';
+    if (mention && !phone) return { ok: false, error: `no single saved contact named "${mention}"` };
+    const tag = mention ? `@${mention}` : '';
+    if (tag && !body.includes(tag)) return { ok: false, error: `text must contain "${tag}"` };
+    return postToGroup(conf, tag ? body.replaceAll(tag, '@{mention}') : body, phone, dryRun);
   }
-
   const phone = await phoneOf(to);
   if (!phone) {
     const { candidates } = findContact(to);
@@ -534,6 +525,27 @@ async function sendToContact({ to, group, mention, text, dryRun }) {
   const [id] = await typeAndSend(`${phone}@s.whatsapp.net`, [body]);
   log('sent to contact', { id, chars: body.length });
   return { ok: true, name: contacts.get(phone).name, phone, id };
+}
+
+/**
+ * Posts one bubble to a listed group. "@{mention}" in the text becomes a real
+ * mention of the member with that phone (LID groups address members by LID).
+ */
+async function postToGroup(conf, body, mentionPhone, dryRun = false) {
+  const all = Object.values(await sock.groupFetchAllParticipating());
+  const g = all.filter((x) => x.subject?.toLowerCase() === conf.name.toLowerCase());
+  if (g.length !== 1) return { ok: false, error: `${g.length} groups named "${conf.name}"` };
+  const mentions = [];
+  if (mentionPhone) {
+    const member = g[0].participants.find((p) => [p.id, p.phoneNumber, p.jid].some((j) => j && userOf(j) === mentionPhone));
+    if (!member) return { ok: false, error: `mentioned person is not in ${conf.name}` };
+    body = body.replaceAll('@{mention}', `@${userOf(member.id)}`);
+    mentions.push(member.id);
+  }
+  if (dryRun) return { ok: true, dryRun: true, group: conf.name, mentions: mentions.length, text: body };
+  const [id] = await typeAndSend(g[0].id, [body], undefined, mentions);
+  log('sent to group', { id, chars: body.length, mentions: mentions.length });
+  return { ok: true, group: conf.name, id };
 }
 
 /** Phone digits of a saved contact (exact name or number), resolving a LID. */
@@ -578,7 +590,7 @@ startControl({
     const contact = [...contacts.values()].find((c) => c.name.toLowerCase() === String(as ?? '').toLowerCase()) ?? [...contacts.values()].find((c) => c.prReview);
     if (!prLinks(String(url)).length) return { ok: false, error: `not a ${config.reviewOrg} PR link` };
     const g = group ? groups.get(String(group).toLowerCase()) : undefined;
-    const where = g ? { kind: 'group', name: g.name, send: g.send, reactOnly: g.reactOnly, prReview: g.prReview } : { kind: 'direct', send: false };
+    const where = g ? { kind: 'group', name: g.name, send: g.send, reactOnly: g.reactOnly, prReview: g.prReview, notifyGroup: g.notifyGroup } : { kind: 'direct', send: false };
     scheduleReviews(contact, where, [{ msg: null, prUrls: prLinks(String(url)) }]);
     return { ok: true, queued: url, as: contact.name };
   },
