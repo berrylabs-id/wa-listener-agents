@@ -80,15 +80,32 @@ function contextOf(content) {
 
 // ---- recent chat lines -----------------------------------------------------------
 
-// The recent conversation per chat, so a follow-up like "role ini ..." is read
-// in the conversation it belongs to. Kept on disk for 3 days so a restart does
-// not cut it. Credential-shaped text is redacted before it is stored (a private
+// Every chat's conversation (all senders, not only listed contacts), so a
+// follow-up like "role ini ..." is read in the conversation it belongs to.
+// Kept on disk so a restart does not cut it: 3 days, 1 day for big groups.
+// Credential-shaped messages are censored before they are stored (a private
 // chat can hold credentials) and the file is readable by Berry only.
 // Direct chats are keyed by phone (LID and phone jids differ).
 const CHAT_FILE = join(config.dataDir, 'chat-log.json');
-const CHAT_KEEP = 30;
 const CHAT_TTL_MS = 3 * 24 * 3600_000;
+const BIG_GROUP_TTL_MS = 24 * 3600_000;
+const BIG_GROUP_SIZE = 25; // participants
+const CHAT_MAX_LINES = 1000; // per chat, a ceiling against a runaway group
+const CONTEXT_MAX_CHARS = 20_000; // newest lines win when a chat is longer
 const chatLog = new Map(existsSync(CHAT_FILE) ? Object.entries(JSON.parse(readFileSync(CHAT_FILE, 'utf8'))) : []); // chat -> [{ id, who, text, at }]
+const groupSizes = new Map(); // group jid -> participant count
+
+async function chatTtl(chat) {
+  if (!isJidGroup(chat)) return CHAT_TTL_MS;
+  if (!groupSizes.has(chat)) {
+    const meta = await sock.groupMetadata(chat).catch(() => null);
+    groupSizes.set(chat, meta?.participants?.length ?? 0);
+    if (meta?.subject) groupNames.set(chat, meta.subject);
+  }
+  return groupSizes.get(chat) >= BIG_GROUP_SIZE ? BIG_GROUP_TTL_MS : CHAT_TTL_MS;
+}
+
+const fresh = (l) => Date.now() - l.at < (l.ttl ?? CHAT_TTL_MS);
 
 // A message that looks like it carries a credential is not stored at all, not
 // even partly: informal forms ("pass Rahasia123", "pw: ...", "kata sandi ...")
@@ -101,11 +118,17 @@ function redact(text) {
   return [...SECRET_LIKE, ...CREDENTIAL_HINT].some((re) => re.test(text)) ? '[pesan disensor: mirip kredensial]' : text;
 }
 
-function note(chat, id, who, text) {
+async function note(chat, id, who, text) {
   if (!chat || !text) return;
-  const lines = (chatLog.get(chat) ?? []).filter((l) => l.id !== id && Date.now() - l.at < CHAT_TTL_MS);
-  lines.push({ id, who, text: redact(text.slice(0, 1000)), at: Date.now() });
-  chatLog.set(chat, lines.slice(-CHAT_KEEP));
+  const ttl = await chatTtl(chat);
+  const lines = (chatLog.get(chat) ?? []).filter((l) => l.id !== id && fresh(l));
+  lines.push({ id, who, text: redact(text.slice(0, 1000)), at: Date.now(), ttl });
+  chatLog.set(chat, lines.slice(-CHAT_MAX_LINES));
+  for (const [k, v] of chatLog) {
+    const kept = v.filter(fresh);
+    if (kept.length) chatLog.set(k, kept);
+    else chatLog.delete(k);
+  }
   writeFileSync(CHAT_FILE, JSON.stringify(Object.fromEntries(chatLog)), { mode: 0o600 });
 }
 
@@ -127,7 +150,14 @@ function rememberPrs(phone, urls) {
  * review comments on the PRs this person sent lately, with the code they sit on.
  */
 async function chatContext(chat, skipIds, phone) {
-  const lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && Date.now() - l.at < CHAT_TTL_MS);
+  let lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && fresh(l));
+  for (let chars = 0, i = lines.length - 1; i >= 0; i--) {
+    chars += lines[i].text.length + 20;
+    if (chars > CONTEXT_MAX_CHARS) {
+      lines = lines.slice(i + 1);
+      break;
+    }
+  }
   const urls = [
     ...new Set([...(recentPrs[phone] ?? []).filter((p) => Date.now() - p.at < PR_TTL_MS).map((p) => p.url), ...lines.flatMap((l) => prLinks(l.text))]),
   ].slice(-10);
@@ -482,7 +512,7 @@ async function onOwnMessage(msg) {
   const text = textOf(extractMessageContent(msg.message)).trim();
 
   if (isJidGroup(chatJid) || !isMe(chatJid)) {
-    note(isJidGroup(chatJid) ? chatJid : await senderPhone(chatJid, key.remoteJidAlt), key.id, 'BERRY', text);
+    await note(isJidGroup(chatJid) ? chatJid : (await senderPhone(chatJid, key.remoteJidAlt)) || chatJid, key.id, 'BERRY', text);
     // Berry answered this chat himself, so a draft still waiting for the quiet
     // gap is no longer wanted. A draft whose agent already started is still
     // delivered: Berry decided that is fine.
@@ -545,13 +575,12 @@ async function onMessage(msg) {
   const group = isJidGroup(chatJid);
   const phone = group ? await senderPhone(key.participant, key.participantAlt) : await senderPhone(chatJid, key.remoteJidAlt);
   const contact = loadContacts().get(phone);
-  if (!contact) return;
-
   const content = extractMessageContent(msg.message);
   const text = textOf(content).trim();
   if (!text) return;
+  await note(group ? chatJid : phone || chatJid, key.id, contact?.name ?? msg.pushName ?? 'someone', text);
+  if (!contact) return;
   const ctx = contextOf(content);
-  note(group ? chatJid : phone, key.id, contact.name, text);
   rememberPrs(phone, prLinks(text));
 
   const prUrls = contact.prReview ? prLinks(text) : [];
