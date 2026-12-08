@@ -118,17 +118,65 @@ async function handle({ contact, where, parts }) {
     .split('\n')
     .map((l) => `> ${l}`)
     .join('\n');
+
+  let header = reply.draft ? 'draft balasan:' : 'tidak ada draft';
+  if (contact.reply === 'sender' && reply.draft) {
+    const blocked = autoSendBlocker(reply);
+    if (blocked) {
+      header = `draft balasan (tidak dikirim otomatis: ${blocked}):`;
+    } else {
+      await replyToSender(contact, where, parts, reply.draft);
+      header = '✅ sudah dibalas otomatis:';
+    }
+  }
   // Three bubbles so the middle one can be copied as is: what came in, the reply
   // to send, and the notes behind it.
-  const bubbles = [
-    `🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${reply.draft ? 'draft balasan:' : 'tidak ada draft'}`,
-    reply.draft,
-    reply.notes,
-  ].filter(Boolean);
+  const bubbles = [`🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${header}`, reply.draft, reply.notes].filter(Boolean);
   // Sent to the phone-number address, not the LID: shapa-wa measured LID sends
   // staying at "sent" forever while phone-number sends were delivered.
   for (const text of bubbles) await sock.sendMessage(me.jid, { text });
   log('sent to self', { bubbles: bubbles.length, chars: bubbles.join('').length });
+}
+
+// Shapes that look like a credential. The agent cannot read the credential files
+// (agent.js NO_SECRETS); this is the second net before text leaves for someone else.
+const SECRET_LIKE = [
+  /mongodb(\+srv)?:\/\//i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{10,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}/i,
+  /\b[A-Za-z0-9_\-]{40,}\b/,
+];
+
+/**
+ * Why a draft for a "sender" contact must go to Berry instead, or '' when it
+ * may be sent. A decision only Berry can make, a placeholder the agent left,
+ * or anything secret-shaped keeps the human in the loop.
+ */
+function autoSendBlocker({ draft, notes }) {
+  if (/perlu keputusan/i.test(notes)) return 'perlu keputusan Berry';
+  if (/\[[^\]\n]{1,30}\]/.test(draft)) return 'ada placeholder';
+  if (SECRET_LIKE.some((re) => re.test(draft))) return 'mirip rahasia';
+  return '';
+}
+
+/** Sends the draft back where the message came from: one bubble per line. */
+async function replyToSender(contact, where, parts, draft) {
+  // Direct chat: the phone-number address (LID sends were seen stuck at "sent").
+  // Group: the group itself, quoting the message that asked.
+  const last = parts.at(-1).msg;
+  const to = where.kind === 'group' ? last.key.remoteJid : `${contact.phone}@s.whatsapp.net`;
+  const lines = draft
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  for (const [i, text] of lines.entries()) {
+    await sock.sendMessage(to, { text }, where.kind === 'group' && i === 0 ? { quoted: last } : undefined);
+  }
+  log('replied to sender', { name: contact.name, where: where.kind, bubbles: lines.length });
 }
 
 // ---- Berry's own messages ------------------------------------------------------
@@ -234,7 +282,7 @@ async function onMessage(msg) {
   }
   const quoted = textOf(extractMessageContent(ctx?.quotedMessage)).slice(0, 300);
   log('matched', { id: key.id, name: contact.name, where: where.kind, chars: text.length });
-  collect(chatJid, contact, where, { text, quoted });
+  collect(chatJid, contact, where, { text, quoted, msg });
 }
 
 // ---- sending to a saved contact (npm run send) ----------------------------------

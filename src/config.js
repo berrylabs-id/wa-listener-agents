@@ -20,7 +20,14 @@ export function loadContacts() {
     for (const c of list) {
       const phone = String(c.phone ?? '').replace(/\D/g, '');
       if (!phone || !c.name) continue;
-      map.set(phone, { name: String(c.name), phone, filter: String(c.filter ?? '*').trim() || '*' });
+      map.set(phone, {
+        name: String(c.name),
+        phone,
+        filter: String(c.filter ?? '*').trim() || '*',
+        // "sender": the draft is sent straight back to this person. Anything else
+        // (or nothing) keeps the safe default: the draft goes to Message yourself.
+        reply: c.reply === 'sender' ? 'sender' : 'self',
+      });
     }
     lastGood = map;
   } catch (e) {

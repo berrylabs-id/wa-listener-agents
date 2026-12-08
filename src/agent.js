@@ -31,6 +31,21 @@ function runClaude(args, prompt, cwd) {
 // this to ..." has no tool to do it with. Models are optional flags.
 const base = (model) => ['-p', '--strict-mcp-config', '--no-session-persistence', ...(model ? ['--model', model] : [])];
 
+// Files that hold credentials in the searched repos. The prompt already says
+// "never output secrets", but a reply can now go straight to another person,
+// so the agent must not be able to read them at all.
+const NO_SECRETS = [
+  '--disallowedTools',
+  'Read(**/config.py*)',
+  'Read(**/.env)',
+  'Read(**/.env.*)',
+  'Read(**/login-*.md)',
+  'Read(**/*.pem)',
+  'Read(**/*.key)',
+  'Read(**/credentials*)',
+  'Read(**/.github-account.md)',
+];
+
 const repos = () => {
   try {
     return readdirSync(config.lynkDir, { withFileTypes: true })
@@ -96,7 +111,7 @@ ${style}`;
 ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
 </message>`;
   return runClaude(
-    [...base(config.researchModel), '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    [...base(config.researchModel), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
     prompt,
     config.lynkDir,
   );
@@ -113,7 +128,7 @@ OUTPUT for a WhatsApp chat, in Indonesian, plain text (no markdown headings, no 
 - then up to 8 bullets: <path:line> <one sentence>
 - end with "belum pasti: ..." only if something could not be verified`;
   return runClaude(
-    [...base(config.researchModel), '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    [...base(config.researchModel), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
     question,
     folderPath,
   );

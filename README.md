@@ -16,10 +16,19 @@ Listens to Berry's WhatsApp for messages from chosen people. When a message matc
 Edit `no-wa.json` (no restart needed):
 
 ```json
-{ "name": "Alex", "phone": "6281234567890", "filter": "questions about our code or deploys" }
+{ "name": "Alex", "phone": "6281234567890", "filter": "questions about our code or deploys", "reply": "self" }
 ```
 
 `name` should match a row in the `chat-with-berry` skill so the right register is used.
+
+`reply` decides where the draft goes:
+
+| `reply` | Where the draft goes |
+|---|---|
+| `"self"` (default, also when missing) | Message yourself only; Berry copies and sends it |
+| `"sender"` | Sent straight back to that person (direct chat, or the group with the question quoted), up to 3 bubbles. A copy with the notes still goes to Message yourself, marked "sudah dibalas otomatis" |
+
+A `"sender"` draft falls back to Message yourself when the notes say "perlu keputusan", when the draft has a placeholder like `[jam]`, or when it contains anything shaped like a credential. The agent also cannot read `config.py*`, `.env*`, `login-*.md`, keys or credential files in the searched folders.
 
 ## Ask from Message yourself
 
@@ -73,4 +82,4 @@ First start opens a QR (`data/qr.png`). Scan it from the phone: WhatsApp > Linke
 - Message text is treated as untrusted. The agent cannot write files, run commands, browse, or send messages. Nothing that arrives over WhatsApp can trigger a send: only `npm run send` through the control socket can. A `cc` command can only search the folders listed in `folders.json`.
 - Anyone who can send from this WhatsApp account can run `cc` commands. That is why they stay read-only.
 - Message content is sent to Claude (Anthropic) for drafting. Only list people whose messages may be processed that way.
-- Baileys is an unofficial client. Drafts and `cc` answers only go to Berry's own chat. Sends to other people are manual, one at a time, which keeps ban risk low; do not add auto-replies or bulk sends.
+- Baileys is an unofficial client. Drafts and `cc` answers go to Berry's own chat, except for contacts set to `"reply": "sender"`, which get the reply directly. Keep that list short (people who expect it) and never add bulk sends: an unofficial client that auto-replies a lot raises ban risk.
