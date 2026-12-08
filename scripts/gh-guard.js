@@ -11,6 +11,7 @@
 //                                                 PR reviews (COMMENT) and issue comments
 //
 // WA_REVIEW_DRY=1 prints write calls instead of running them.
+// WA_GH_READONLY=1 (the reply agent) refuses every write.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -18,6 +19,7 @@ const ORG = process.env.REVIEW_ORG || 'LynkIndonesiaMakmur';
 const GH = process.env.GH_BIN || '/opt/homebrew/bin/gh';
 const USER = process.env.GH_USER || 'berryfrmnn';
 const DRY = process.env.WA_REVIEW_DRY === '1';
+const READONLY = process.env.WA_GH_READONLY === '1';
 const args = process.argv.slice(2);
 
 function deny(why) {
@@ -68,6 +70,8 @@ if (cmd === 'pr' && ['view', 'diff', 'checks'].includes(sub)) {
 } else {
   deny('command');
 }
+
+if (write && READONLY) deny('read only');
 
 if (write && DRY) {
   console.error(`[dry] gh ${args.map((a) => (a.length > 80 ? `${a.slice(0, 80)}…` : a)).join(' ')}`);

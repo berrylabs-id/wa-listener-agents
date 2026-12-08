@@ -103,6 +103,14 @@ ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
   return n >= 1 && n <= rules.length ? rules[n - 1] : null;
 }
 
+/** A fresh env: no GitHub token reaches an agent, and gh resolves to the guard. */
+function ghEnv() {
+  const env = { ...process.env, PATH: `${join(config.root, 'bin')}:${process.env.PATH}`, REVIEW_ORG: config.reviewOrg, GH_USER: config.ghUser, GH_BIN: config.ghBin };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  return env;
+}
+
 /**
  * Drafts Berry's reply. When the message is about lynk.id systems it first
  * searches the repos, read-only. Returns text ready for WhatsApp.
@@ -137,10 +145,38 @@ ${style}`;
   const prompt = `${context ? `<earlier_chat note="oldest first; read the message as a continuation of this">\n${context}\n</earlier_chat>\n` : ''}<message from="${contact.name}">
 ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
 </message>`;
+  if (!/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(context)) {
+    return runClaude(
+      [...base(config.researchModel), ...onlyIn(), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+      prompt,
+      config.lynkDir,
+    );
+  }
+  // A follow-up on a PR: the local checkout is not the PR branch, so the agent
+  // reads the PR itself through the guard, which refuses every write here.
+  const env = { ...ghEnv(), WA_GH_READONLY: '1' };
+  const prHelp = `\nPR FOLLOW-UP: the local checkout is NOT the PR branch and may not hold the PR's code. Read the PR itself, read-only: \`gh pr diff <url>\` (current code, including commits pushed after Berry's review), \`gh pr view <url> --comments\`, \`gh api repos/<owner>/<repo>/pulls/<n>/comments\` (whole review threads, with the author's replies), \`gh api repos/<owner>/<repo>/pulls/<n>/commits\`. When the person says they pushed a fix or left a note, check the latest commits and their replies before answering. Run each gh command on its own: no pipes, no cd, no other commands (they are refused); filter with --jq.`;
   return runClaude(
-    [...base(config.researchModel), ...onlyIn(), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    [
+      ...base(config.researchModel),
+      // The rtk hook rewrites "gh ..." to "rtk gh ...", which no longer matches Bash(gh *).
+      '--settings',
+      '{"disableAllHooks":true}',
+      ...onlyIn(),
+      // The guard behind gh allows only reads here (WA_GH_READONLY).
+      'Bash(gh *)',
+      ...NO_SECRETS,
+      '--append-system-prompt',
+      system + prHelp,
+      '--tools',
+      'Read',
+      'Grep',
+      'Glob',
+      'Bash',
+    ],
     prompt,
     config.lynkDir,
+    { env },
   );
 }
 
@@ -184,9 +220,7 @@ Final output, last two lines exactly:
 @@SUMMARY <one Indonesian sentence for Berry: what the PR does and the main findings>
 @@RESULT comments=<total number of comments you posted in steps 1 and 2>`;
   // A fresh env: no GitHub token reaches the agent, and gh resolves to the guard.
-  const env = { ...process.env, PATH: `${join(config.root, 'bin')}:${process.env.PATH}`, REVIEW_ORG: config.reviewOrg, GH_USER: config.ghUser, GH_BIN: config.ghBin };
-  delete env.GH_TOKEN;
-  delete env.GITHUB_TOKEN;
+  const env = ghEnv();
   return runClaude(
     [
       ...base(config.researchModel),

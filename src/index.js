@@ -134,15 +134,16 @@ async function chatContext(chat, skipIds, phone) {
   const reviews = [];
   for (const url of urls) {
     const [, owner, repo, n] = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
-    const jq = `.[] | select(.user.login == "${config.ghUser}") | "--- \\(.path):\\(.line // .original_line // "")\n\\(.diff_hunk | split("\n") | .[-6:] | join("\n"))\nBerry: \\(.body)"`;
+    // Whole threads: Berry's comment with the diff lines it sits on, then the replies.
+    const jq = `.[] | if .in_reply_to_id then "  ↳ \\(.user.login): \\(.body)" else "--- \\(.path):\\(.line // .original_line // "")\n\\(.diff_hunk | split("\n") | .[-6:] | join("\n"))\n\\(.user.login): \\(.body)" end`;
     const out = await gh(['api', `repos/${owner}/${repo}/pulls/${n}/comments`, '--paginate', '--jq', jq]).catch(() => '');
     const title = await gh(['pr', 'view', url, '--json', 'title', '--jq', '.title']).catch(() => '');
-    reviews.push(`PR ${url} — repo folder ${repo}/ — "${title.trim()}"\n${out.trim().slice(0, 3000) || '(no inline comments from Berry)'}`);
+    reviews.push(`PR ${url} — repo folder ${repo}/ — "${title.trim()}"\n${out.trim().slice(0, 3000) || '(no inline review comments)'}`);
   }
   const parts = [];
   if (lines.length) parts.push(`=== Earlier chat ===\n${lines.map((l) => `${l.who}: ${l.text}`).join('\n')}`);
   if (reviews.length)
-    parts.push(`=== PRs this person sent lately, with Berry's review comments (code snippet from the PR diff, then the comment). Questions about "this", a field, a role or a fix are most likely about these; search that repo folder first ===\n${reviews.join('\n\n')}`);
+    parts.push(`=== PRs this person sent lately, with their review threads (code snippet from the PR diff, the comment, then replies; berryfrmnn is Berry). Questions about "this", a field, a role or a fix are most likely about these; search that repo folder first ===\n${reviews.join('\n\n')}`);
   return parts.join('\n\n');
 }
 
