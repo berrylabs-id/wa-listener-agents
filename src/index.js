@@ -194,6 +194,24 @@ function gh(args) {
 }
 
 const inReview = new Set();
+const held = new Map(); // url -> promise of the hold, so runReview waits for it
+
+function holdPr(contact, url) {
+  if (held.has(url)) return;
+  const p = gh(['pr', 'view', url, '--json', 'author,state'])
+    .then(async (out) => {
+      const pr = JSON.parse(out);
+      if (pr.state !== 'OPEN' || pr.author?.login === config.ghUser) return false;
+      await gh(['pr', 'review', url, '--request-changes', '-b', contact.reviewDone.hold]);
+      log('pr held', { url });
+      return true;
+    })
+    .catch((e) => {
+      log('hold failed', e.message);
+      return false;
+    });
+  held.set(url, p);
+}
 // Reviews run in their own line: one can take half an hour and must not hold up
 // ordinary replies.
 let reviewQueue = Promise.resolve();
@@ -229,7 +247,11 @@ async function runReview(contact, where, msg, url) {
     return;
   }
   log('review start', { url, mode });
-  if (mode === 'block-first') await gh(['pr', 'review', url, '--request-changes', '-b', contact.reviewDone.hold]);
+  if (mode === 'block-first') {
+    // Normally already sent by holdPr when the link arrived.
+    if (!(await (held.get(url) ?? Promise.resolve(false)))) await gh(['pr', 'review', url, '--request-changes', '-b', contact.reviewDone.hold]);
+    held.delete(url);
+  }
 
   let result;
   try {
@@ -432,6 +454,9 @@ async function onMessage(msg) {
   }
 
   remember(key.id);
+  // block-first must not wait for the 45 s quiet gap: Ali has merged 12 s after
+  // a link was posted (PR 3095). Hold the PR now; the review follows later.
+  if (where.prReview === 'block-first') for (const url of prUrls) holdPr(contact, url);
   const quoted = textOf(extractMessageContent(ctx?.quotedMessage)).slice(0, 300);
   log('matched', { id: key.id, name: contact.name, where: where.kind, chars: text.length });
   collect(chatJid, contact, where, { text, quoted, msg, prUrls });
