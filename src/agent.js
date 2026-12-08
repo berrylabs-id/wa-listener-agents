@@ -90,7 +90,8 @@ ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
  */
 export async function respond({ contact, text, quoted, where }) {
   const style = readFileSync(config.styleSkill, 'utf8');
-  const system = `You prepare a reply for Berry, an engineer at lynk.id, to a WhatsApp message from ${contact.name} (${where}).
+  const about = contact.profile ? `\nWHO ${contact.name.toUpperCase()} IS (from Berry, trust this over guesses): ${contact.profile}\n` : '';
+  const system = `You prepare a reply for Berry, an engineer at lynk.id, to a WhatsApp message from ${contact.name} (${where}).${about}
 The current directory holds the lynk.id repositories: ${repos()}.
 If the message is about lynk.id code, systems, APIs, bugs, config or deploys, search those repositories with Read, Grep and Glob before answering. Be quick: stop once you can answer. If it is not about lynk.id, do not search; just draft the reply.
 

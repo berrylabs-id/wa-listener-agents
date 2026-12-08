@@ -21,6 +21,8 @@ Edit `no-wa.json` (no restart needed):
 
 `name` should match a row in the `chat-with-berry` skill so the right register is used.
 
+`profile` (optional) says who the person is to Berry and how to answer them (role, what they own, what they expect). It goes into the drafting prompt, so the agent does not have to guess, e.g. that a QA writes the test cases himself.
+
 `reply` decides where the draft goes:
 
 | `reply` | Where the draft goes |

@@ -27,6 +27,9 @@ export function loadContacts() {
         // "sender": the draft is sent straight back to this person. Anything else
         // (or nothing) keeps the safe default: the draft goes to Message yourself.
         reply: c.reply === 'sender' ? 'sender' : 'self',
+        // Who this person is to Berry and how to answer them: role, what they own,
+        // what they expect. Goes into the drafting prompt as background.
+        profile: String(c.profile ?? '').trim(),
       });
     }
     lastGood = map;
