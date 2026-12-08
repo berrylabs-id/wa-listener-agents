@@ -3,6 +3,7 @@
     {
       "name": "<exact group subject>",
       "send": true,
+      "reactOnly": false,
       "prReview": "block-first | reply | (omit)",
       "note": "<optional, for humans>"
     }

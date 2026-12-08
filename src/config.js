@@ -68,6 +68,8 @@ export function loadConfig() {
         name: String(g.name),
         // Berry may send into this group (npm run send --group, replies, reviews).
         send: g.send === true,
+        // Automatic answers here are a 👍 react, never a text bubble.
+        reactOnly: g.reactOnly === true,
         prReview: ['block-first', 'reply'].includes(g.prReview) ? g.prReview : '',
       });
     }

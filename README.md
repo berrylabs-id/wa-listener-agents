@@ -15,7 +15,7 @@ Listens to Berry's WhatsApp for messages from chosen people and groups, all list
 
 Edit `no-wa.json` (no restart needed). Shape in `no-wa.example.json`:
 
-- `groups[]`: `name` is the exact group subject. `send: true` lets replies, reviews and `npm run send --group` post there; groups not listed still bring mentions to Berry as drafts, but nothing is ever sent into them. `prReview`: `"block-first"` or `"reply"` (see PR reviews).
+- `groups[]`: `name` is the exact group subject. `send: true` lets replies, reviews and `npm run send --group` post there; groups not listed still bring mentions to Berry as drafts, but nothing is ever sent into them. `prReview`: `"block-first"` or `"reply"` (see PR reviews). `reactOnly: true`: automatic answers there are a 👍 react only (`quick` becomes a react, `sender` drafts go to Message yourself); `npm run send --group` still posts text.
 - `contacts[].phones`: the identity (a display name is never trusted). `name` should match a row in the `chat-with-berry` skill so the right register is used.
 - `profile`: who the person is to Berry and how to answer them. It goes into every prompt, so the agent does not have to guess (e.g. that the QA writes the test cases himself).
 - `rules[]`: ordered `{ "when": "<kind of message>", "action": ... }`, first fit wins:

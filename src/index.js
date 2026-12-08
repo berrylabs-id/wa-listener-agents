@@ -113,8 +113,9 @@ async function handle({ contact, where, parts }) {
   // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model.
   const quick = where.send ? quickReply(contact, where, text, quoted) : '';
   if (quick) {
-    await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
-    log('quick reply', { name: contact.name, where: where.kind });
+    if (where.reactOnly) await react(last.key, '👍');
+    else await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
+    log('quick reply', { name: contact.name, where: where.kind, react: !!where.reactOnly });
     return;
   }
 
@@ -147,7 +148,7 @@ async function handle({ contact, where, parts }) {
 
   let header = reply.draft ? 'draft balasan:' : 'tidak ada draft';
   if (rule.action === 'sender' && reply.draft) {
-    const blocked = where.send ? autoSendBlocker(reply) : 'grup ini tidak boleh dikirimi';
+    const blocked = !where.send ? 'grup ini tidak boleh dikirimi' : where.reactOnly ? 'grup ini cukup react' : autoSendBlocker(reply);
     if (blocked) {
       header = `draft balasan (tidak dikirim otomatis: ${blocked}):`;
     } else {
@@ -243,7 +244,7 @@ async function runReview(contact, where, msg, url) {
   }
   const clean = result.comments === 0;
   await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
-  if (mode === 'block-first') await react(msg.key, '👍');
+  if (mode === 'block-first' || where.reactOnly) await react(msg.key, '👍');
   else if (where.send) await typeAndSend(msg.key.remoteJid, [clean ? contact.reviewDone.clean : contact.reviewDone.comments], { quoted: msg });
   log('review done', { url, comments: result.comments });
   await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
@@ -421,7 +422,7 @@ async function onMessage(msg) {
     // Groups missing from no-wa.json still reach Berry as drafts, but nothing is
     // ever sent into them.
     const g = loadConfig().groups.get(name.toLowerCase());
-    where = { kind: 'group', name, send: !!g?.send, prReview: g?.prReview ?? '' };
+    where = { kind: 'group', name, send: !!g?.send, reactOnly: !!g?.reactOnly, prReview: g?.prReview ?? '' };
     // Otherwise only what is aimed at Berry counts: an @mention, or a reply to
     // one of his messages. A PR link in a review group is aimed at him too.
     const mentioned = (ctx?.mentionedJid ?? []).some(isMe);
