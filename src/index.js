@@ -149,7 +149,8 @@ function rememberPrs(phone, urls) {
  * Earlier lines of a chat (the batch being answered left out), plus Berry's
  * review comments on the PRs this person sent lately, with the code they sit on.
  */
-async function chatContext(chat, skipIds, phone) {
+/** A chat's fresh lines, newest CONTEXT_MAX_CHARS kept. */
+function chatLines(chat, skipIds = new Set()) {
   let lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && fresh(l));
   for (let chars = 0, i = lines.length - 1; i >= 0; i--) {
     chars += lines[i].text.length + 20;
@@ -158,6 +159,11 @@ async function chatContext(chat, skipIds, phone) {
       break;
     }
   }
+  return lines;
+}
+
+async function chatContext(chat, skipIds, phone) {
+  const lines = chatLines(chat, skipIds);
   const urls = [
     ...new Set([...(recentPrs[phone] ?? []).filter((p) => Date.now() - p.at < PR_TTL_MS).map((p) => p.url), ...lines.flatMap((l) => prLinks(l.text))]),
   ].slice(-10);
@@ -323,7 +329,8 @@ async function openThreads(url) {
   const q = `query{repository(owner:"${o}",name:"${r}"){pullRequest(number:${n}){reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:20){nodes{databaseId author{login} body}}}}}}}`;
   const out = JSON.parse(await gh(['api', 'graphql', '-f', `query=${q}`]));
   return out.data.repository.pullRequest.reviewThreads.nodes
-    .filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login === config.ghUser)
+    // A (non-blocking) thread never holds the approve back.
+    .filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login === config.ghUser && !/^\s*\(non-blocking\)/i.test(t.comments.nodes[0]?.body ?? ''))
     .map((t) => ({
       id: t.id,
       path: t.path,
@@ -452,15 +459,17 @@ async function runReview(contact, where, msg, url, followUp = false) {
     held.delete(url);
   }
 
+  const chatKey = where.kind === 'group' ? msg?.key?.remoteJid : contact.phone;
+  const chat = chatKey ? chatLines(chatKey).map((l) => `${l.who}: ${l.text}`).join('\n') : '';
   let result;
   try {
     if (since) {
       const threads = await openThreads(url);
-      result = parseReview(await rereview({ prUrl: url, contact, sinceSha: since, headSha: pr.headRefOid, threads }));
+      result = parseReview(await rereview({ prUrl: url, contact, sinceSha: since, headSha: pr.headRefOid, threads, chat }));
       // Counted here, not taken from the agent: approve needs every thread closed.
       if (result.comments !== null) result.open = (await openThreads(url)).length;
     } else {
-      result = parseReview(await review({ prUrl: url, contact }));
+      result = parseReview(await review({ prUrl: url, contact, chat }));
     }
   } catch (e) {
     result = { comments: null, summary: `agent gagal: ${e.message.slice(0, 200)}` };
@@ -473,13 +482,15 @@ async function runReview(contact, where, msg, url, followUp = false) {
   // A push during the review means the approve would cover code nobody read.
   const head = JSON.parse(await gh(['pr', 'view', url, '--json', 'headRefOid'])).headRefOid;
   const moved = head !== pr.headRefOid;
-  const clean = result.comments === 0 && !result.open && !moved;
-  await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
+  const clean = result.blocking === 0 && !result.open && !moved;
+  const minor = result.comments - result.blocking;
+  const approveBody = minor > 0 ? `${contact.reviewDone.clean} (${minor} non-blocking)` : contact.reviewDone.clean;
+  await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? approveBody : contact.reviewDone.comments]);
   // Reacts stay per message; text answers and notifies go out per batch (reportBatch).
   if (msg && (mode === 'block-first' || where.reactOnly)) await react(msg.key, '👍');
-  log('review done', { url, comments: result.comments, open: result.open, moved });
-  const why = [result.comments && `${result.comments} komentar baru`, result.open && `${result.open} thread masih terbuka`, moved && 'ada push baru selama review'].filter(Boolean).join(', ');
-  await self(`${clean ? '✅ approve' : `❌ request changes, ${why}`}${since ? ' (re-review)' : ''} · ${pr.title}\n${result.summary}`);
+  log('review done', { url, comments: result.comments, blocking: result.blocking, open: result.open, moved });
+  const why = [result.blocking && `${result.blocking} komentar blocking`, result.open && `${result.open} thread masih terbuka`, moved && 'ada push baru selama review'].filter(Boolean).join(', ');
+  await self(`${clean ? `✅ approve${minor > 0 ? `, ${minor} komentar non-blocking` : ''}` : `❌ request changes, ${why}${minor > 0 ? ` (+${minor} non-blocking)` : ''}`}${since ? ' (re-review)' : ''} · ${pr.title}\n${result.summary}`);
   return { url, clean };
 }
 
