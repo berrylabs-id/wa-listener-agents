@@ -6,6 +6,10 @@
 //   npm run send -- --dry-run "Fajar OO" "isi"      resolve the contact, send nothing
 //   npm run send -- --find fajar                    list saved contacts matching a name
 //   npm run send -- --resync                        fetch the contact list from WhatsApp again
+//   npm run send -- --groups                        list groups (✓ = listed in no-wa.json)
+//   npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid ..."
+//
+// Only people and groups listed in no-wa.json (groups need "send": true).
 import { createConnection } from 'node:net';
 import { CONTROL_SOCKET } from '../src/control.js';
 
@@ -36,15 +40,22 @@ async function stdin() {
 let req;
 if (flag('--resync')) req = { cmd: 'resync' };
 else if (flag('--find')) req = { cmd: 'find', to: args.join(' ') };
+else if (flag('--groups')) req = { cmd: 'groups' };
 else {
-  const dryRun = flag('--dry-run');
-  const [to, ...rest] = args;
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args.splice(i, 2)[1] : undefined;
+  };
+  const dryRun = flag('--dry-run') || (args.includes('--dry-run') && !!args.splice(args.indexOf('--dry-run'), 1));
+  const group = opt('--group');
+  const mention = opt('--mention');
+  const [to, ...rest] = group ? [undefined, ...args] : args;
   const text = rest.length ? rest.join(' ') : await stdin();
-  if (!to || !text.trim()) {
-    console.error('usage: npm run send -- [--dry-run] "<saved contact name>" "<text>"');
+  if ((!to && !group) || !text.trim()) {
+    console.error('usage: npm run send -- [--dry-run] "<contact>" "<text>"  |  --group "<name>" [--mention "<contact>"] "<text>"');
     process.exit(2);
   }
-  req = { cmd: 'send', to, text, dryRun };
+  req = { cmd: 'send', to, group, mention, text, dryRun };
 }
 
 try {

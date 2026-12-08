@@ -1,9 +1,26 @@
-[
-  {
-    "name": "<name as in the chat-with-berry skill, e.g. Alex>",
-    "phone": "<country code + number, digits only, e.g. 6281234567890>",
-    "filter": "<what to respond to, in plain words; \"*\" = respond to everything>",
-    "reply": "<\"self\": draft goes to Message yourself (default); \"sender\": the reply is sent straight back to this person>",
-    "profile": "<optional: who this person is to Berry and how to answer them, e.g. \"QA at lynk.id, writes the test cases himself\">"
-  }
-]
+{
+  "groups": [
+    {
+      "name": "<exact group subject>",
+      "send": true,
+      "prReview": "block-first | reply | (omit)",
+      "note": "<optional, for humans>"
+    }
+  ],
+  "contacts": [
+    {
+      "name": "<name as you call them>",
+      "phones": ["62812xxxxxxxx"],
+      "profile": "<who this person is to Berry and how to answer them>",
+      "rules": [
+        { "when": "<what kind of message>", "action": "sender | self | notify | skip" }
+      ],
+      "quick": [
+        { "match": "<regex on their message>", "quoted": "<optional regex on the quoted message>", "groups": ["<optional group subject>"], "send": "<fixed reply>" }
+      ],
+      "prReview": false,
+      "reviewNote": "<optional: language and tone for PR comments>",
+      "reviewDone": { "hold": "hold dulu ya, lagi direview", "comments": "done review, ada komentar", "clean": "done review, aman" }
+    }
+  ]
+}

@@ -7,14 +7,14 @@ import makeWASocket, {
   jidNormalizedUser,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { ask, respond, splitReply, wanted } from './agent.js';
-import { config, loadContacts, loadFolders } from './config.js';
+import { ask, classify, parseReview, respond, review, splitReply } from './agent.js';
+import { config, loadConfig, loadContacts, loadFolders } from './config.js';
 import { contactCount, findContact, mergeContacts } from './contacts.js';
 import { startControl } from './control.js';
 
@@ -83,45 +83,71 @@ function contextOf(content) {
 const pending = new Map(); // chatJid -> { contact, where, parts: [], timer }
 let queue = Promise.resolve();
 
+// Keyed per chat AND sender: two people in one group are two jobs.
 function collect(chatJid, contact, where, part) {
-  const entry = pending.get(chatJid) ?? { contact, where, parts: [] };
+  const id = `${chatJid}|${contact.phone}`;
+  const entry = pending.get(id) ?? { contact, where, parts: [] };
   entry.parts.push(part);
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => {
-    pending.delete(chatJid);
+    pending.delete(id);
     // One agent at a time: two parallel runs would fight over the Mac and the quota.
     queue = queue.then(() => handle(entry)).catch((e) => log('job failed', e.message));
   }, config.batchQuietMs);
-  pending.set(chatJid, entry);
+  pending.set(id, entry);
 }
 
 async function handle({ contact, where, parts }) {
+  if (parts.some((p) => p.prUrls?.length)) return scheduleReviews(contact, where, parts);
+
   const text = parts.map((p) => p.text).join('\n');
   const quoted = parts.find((p) => p.quoted)?.quoted ?? '';
   const origin = where.kind === 'group' ? `grup ${where.name}` : 'chat pribadi';
+  const last = parts.at(-1).msg;
+  const quotedLines = text
+    .split('\n')
+    .map((l) => `> ${l}`)
+    .join('\n');
   log('job', { name: contact.name, where: where.kind, bubbles: parts.length, chars: text.length });
+
+  // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model.
+  const quick = where.send ? quickReply(contact, where, text, quoted) : '';
+  if (quick) {
+    await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
+    log('quick reply', { name: contact.name, where: where.kind });
+    return;
+  }
+
+  let rule;
+  try {
+    rule = await classify({ contact, text, quoted });
+  } catch (e) {
+    log('classify error', e.message);
+    rule = { action: 'self' };
+  }
+  if (!rule || rule.action === 'skip') {
+    log('skip: no rule', { name: contact.name });
+    return;
+  }
+  if (rule.action === 'notify') {
+    // Berry has to see this himself (e.g. a meeting), so nothing is drafted.
+    await sock.sendMessage(me.jid, { text: `🔔 *${contact.name}* (${origin})\n${quotedLines}\n\nperlu kamu lihat sendiri, tidak dibalas` });
+    log('notified', { name: contact.name });
+    return;
+  }
 
   let reply;
   try {
-    if (!(await wanted({ contact, text, quoted }))) {
-      log('skip: outside filter', { name: contact.name });
-      return;
-    }
-    log('respond');
+    log('respond', { action: rule.action });
     reply = splitReply(await respond({ contact, text, quoted, where: origin }));
   } catch (e) {
     log('agent error', e.message);
     reply = { draft: '', notes: `agent gagal: ${e.message.slice(0, 200)}` };
   }
 
-  const quotedLines = text
-    .split('\n')
-    .map((l) => `> ${l}`)
-    .join('\n');
-
   let header = reply.draft ? 'draft balasan:' : 'tidak ada draft';
-  if (contact.reply === 'sender' && reply.draft) {
-    const blocked = autoSendBlocker(reply);
+  if (rule.action === 'sender' && reply.draft) {
+    const blocked = where.send ? autoSendBlocker(reply) : 'grup ini tidak boleh dikirimi';
     if (blocked) {
       header = `draft balasan (tidak dikirim otomatis: ${blocked}):`;
     } else {
@@ -134,8 +160,93 @@ async function handle({ contact, where, parts }) {
   const bubbles = [`🔎 *${contact.name}* (${origin})\n${quotedLines}\n\n${header}`, reply.draft, reply.notes].filter(Boolean);
   // Sent to the phone-number address, not the LID: shapa-wa measured LID sends
   // staying at "sent" forever while phone-number sends were delivered.
-  for (const text of bubbles) await sock.sendMessage(me.jid, { text });
+  for (const t of bubbles) await sock.sendMessage(me.jid, { text: t });
   log('sent to self', { bubbles: bubbles.length, chars: bubbles.join('').length });
+}
+
+function quickReply(contact, where, text, quoted) {
+  for (const q of contact.quick) {
+    if (q.groups.length && !(where.kind === 'group' && q.groups.includes(where.name.toLowerCase()))) continue;
+    if (!q.match.test(text.trim())) continue;
+    if (q.quoted && !q.quoted.test(quoted)) continue;
+    return q.send;
+  }
+  return '';
+}
+
+// ---- PR reviews -------------------------------------------------------------------
+
+const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
+
+/** PR links in the text that belong to the review org; other orgs are ignored. */
+const prLinks = (text) =>
+  [...text.matchAll(PR_LINK)].filter((m) => m[1].toLowerCase() === config.reviewOrg.toLowerCase()).map((m) => m[0]);
+
+/** gh as Berry's account; the token is fetched per call and never logged. */
+function gh(args) {
+  const token = execFileSync(config.ghBin, ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8' }).trim();
+  return new Promise((res, rej) =>
+    execFile(config.ghBin, args, { env: { ...process.env, GH_TOKEN: token }, maxBuffer: 10_000_000 }, (e, out, err) =>
+      e ? rej(new Error((err || e.message).slice(0, 300))) : res(out),
+    ),
+  );
+}
+
+const inReview = new Set();
+// Reviews run in their own line: one can take half an hour and must not hold up
+// ordinary replies.
+let reviewQueue = Promise.resolve();
+
+function scheduleReviews(contact, where, parts) {
+  const msg = parts.at(-1).msg;
+  for (const url of new Set(parts.flatMap((p) => p.prUrls ?? []))) {
+    if (inReview.has(url)) continue;
+    inReview.add(url);
+    reviewQueue = reviewQueue
+      .then(() => runReview(contact, where, msg, url))
+      .catch((e) => {
+        log('review failed', e.message);
+        return sock.sendMessage(me.jid, { text: `🧪 *review* ${url}\ngagal: ${e.message.slice(0, 200)}` }).catch(() => {});
+      })
+      .finally(() => inReview.delete(url));
+  }
+}
+
+/**
+ * block-first (PR Review group): request changes at once so the PR is not merged
+ * mid-review, review, then approve if clean; the chat only gets a 👍.
+ * reply (other groups, direct chats): review, approve or request changes, then
+ * answer in the chat. A review that did not report its result never approves.
+ */
+async function runReview(contact, where, msg, url) {
+  const mode = where.kind === 'group' ? where.prReview || 'reply' : 'reply';
+  const self = (t) => sock.sendMessage(me.jid, { text: `🧪 *review* ${url}\ndari ${contact.name}: ${t}` });
+  const pr = JSON.parse(await gh(['pr', 'view', url, '--json', 'author,state,title']));
+  if (pr.state !== 'OPEN' || pr.author?.login === config.ghUser) {
+    log('review skipped', { url, state: pr.state });
+    await self(`dilewati (${pr.state === 'OPEN' ? 'PR milik sendiri' : pr.state})`);
+    return;
+  }
+  log('review start', { url, mode });
+  if (mode === 'block-first') await gh(['pr', 'review', url, '--request-changes', '-b', contact.reviewDone.hold]);
+
+  let result;
+  try {
+    result = parseReview(await review({ prUrl: url, contact }));
+  } catch (e) {
+    result = { comments: null, summary: `agent gagal: ${e.message.slice(0, 200)}` };
+  }
+  if (result.comments === null) {
+    log('review incomplete', { url });
+    await self(`review tidak selesai, PR tidak di-approve. ${result.summary}`);
+    return;
+  }
+  const clean = result.comments === 0;
+  await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
+  if (mode === 'block-first') await react(msg.key, '👍');
+  else if (where.send) await typeAndSend(msg.key.remoteJid, [clean ? contact.reviewDone.clean : contact.reviewDone.comments], { quoted: msg });
+  log('review done', { url, comments: result.comments });
+  await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
 }
 
 // Shapes that look like a credential. The agent cannot read the credential files
@@ -197,7 +308,7 @@ function typingMs(text) {
  * Presence goes back to unavailable at the end: staying online would pull
  * notifications away from Berry's phone.
  */
-async function typeAndSend(jid, texts, firstOptions) {
+async function typeAndSend(jid, texts, firstOptions, mentions) {
   const ids = [];
   try {
     await sock.sendPresenceUpdate('available').catch(() => {});
@@ -205,7 +316,7 @@ async function typeAndSend(jid, texts, firstOptions) {
       await sock.sendPresenceUpdate('composing', jid).catch(() => {});
       await sleep(typingMs(text));
       await sock.sendPresenceUpdate('paused', jid).catch(() => {});
-      const sent = await sock.sendMessage(jid, { text }, i === 0 ? firstOptions : undefined);
+      const sent = await sock.sendMessage(jid, mentions?.length ? { text, mentions } : { text }, i === 0 ? firstOptions : undefined);
       ids.push(sent?.key?.id);
       if (i < texts.length - 1) await sleep(400 + Math.random() * 800);
     }
@@ -233,10 +344,10 @@ async function onOwnMessage(msg) {
     // Berry answered this chat himself, so a draft still waiting for the quiet
     // gap is no longer wanted. A draft whose agent already started is still
     // delivered: Berry decided that is fine.
-    const entry = pending.get(chatJid);
-    if (entry) {
+    for (const [id, entry] of pending) {
+      if (!id.startsWith(`${chatJid}|`)) continue;
       clearTimeout(entry.timer);
-      pending.delete(chatJid);
+      pending.delete(id);
       log('cancelled: Berry replied', { name: entry.contact.name });
     }
     return;
@@ -299,26 +410,30 @@ async function onMessage(msg) {
   if (!text) return;
   const ctx = contextOf(content);
 
-  if (group) {
-    // In a group only what is aimed at Berry counts: an @mention, or a reply to
-    // one of his messages. Everything else in the group is someone else's thread.
-    const mentioned = (ctx?.mentionedJid ?? []).some(isMe);
-    const repliedToMe = isMe(ctx?.participant);
-    if (!mentioned && !repliedToMe) return;
-  }
-
-  remember(key.id);
-  let where = { kind: 'direct' };
+  const prUrls = contact.prReview ? prLinks(text) : [];
+  let where = { kind: 'direct', send: true };
   if (group) {
     if (!groupNames.has(chatJid)) {
       const meta = await sock.groupMetadata(chatJid).catch(() => null);
       groupNames.set(chatJid, meta?.subject ?? 'tanpa nama');
     }
-    where = { kind: 'group', name: groupNames.get(chatJid) };
+    const name = groupNames.get(chatJid);
+    // Groups missing from no-wa.json still reach Berry as drafts, but nothing is
+    // ever sent into them.
+    const g = loadConfig().groups.get(name.toLowerCase());
+    where = { kind: 'group', name, send: !!g?.send, prReview: g?.prReview ?? '' };
+    // Otherwise only what is aimed at Berry counts: an @mention, or a reply to
+    // one of his messages. A PR link in a review group is aimed at him too.
+    const mentioned = (ctx?.mentionedJid ?? []).some(isMe);
+    const repliedToMe = isMe(ctx?.participant);
+    if (!(prUrls.length && where.prReview) && !mentioned && !repliedToMe) return;
+    if (!where.prReview) prUrls.length = 0;
   }
+
+  remember(key.id);
   const quoted = textOf(extractMessageContent(ctx?.quotedMessage)).slice(0, 300);
   log('matched', { id: key.id, name: contact.name, where: where.kind, chars: text.length });
-  collect(chatJid, contact, where, { text, quoted, msg });
+  collect(chatJid, contact, where, { text, quoted, msg, prUrls });
 }
 
 // ---- sending to a saved contact (npm run send) ----------------------------------
@@ -326,37 +441,72 @@ async function onMessage(msg) {
 const MAX_SEND_CHARS = 4000;
 
 /**
- * Sends one text to a contact saved in Berry's phone. Only reachable from the
- * control socket, which only Berry's Mac user can open: nothing that arrives
- * over WhatsApp, and no agent run by this listener, can trigger it.
+ * Sends one text to a person or a group listed in no-wa.json. Only reachable
+ * from the control socket, which only Berry's Mac user can open: nothing that
+ * arrives over WhatsApp, and no agent run by this listener, can trigger it.
+ * A group send may @mention one listed person: write "@<their saved name>" in
+ * the text and pass the same name as mention.
  */
-async function sendToContact({ to, text, dryRun }) {
+async function sendToContact({ to, group, mention, text, dryRun }) {
   if (!me.jid) return { ok: false, error: 'not connected to WhatsApp yet' };
-  const body = String(text ?? '').trim();
+  let body = String(text ?? '').trim();
   if (!body) return { ok: false, error: 'empty text' };
   if (body.length > MAX_SEND_CHARS) return { ok: false, error: `text longer than ${MAX_SEND_CHARS} chars` };
+  const { contacts, groups } = loadConfig();
 
-  const { match, candidates } = findContact(to);
-  if (!match) {
+  if (group) {
+    const conf = groups.get(String(group).toLowerCase());
+    if (!conf?.send) return { ok: false, error: `group "${group}" is not in no-wa.json with "send": true` };
+    const all = Object.values(await sock.groupFetchAllParticipating());
+    const g = all.filter((x) => x.subject?.toLowerCase() === conf.name.toLowerCase());
+    if (g.length !== 1) return { ok: false, error: `${g.length} groups named "${conf.name}"` };
+    const mentions = [];
+    if (mention) {
+      const phone = await phoneOf(mention);
+      if (!phone) return { ok: false, error: `no single saved contact named "${mention}"` };
+      // LID groups address members by LID: mention whatever id the group uses.
+      const member = g[0].participants.find((p) => [p.id, p.phoneNumber, p.jid].some((j) => j && userOf(j) === phone));
+      if (!member) return { ok: false, error: `${mention} is not in ${conf.name}` };
+      const tag = `@${mention}`;
+      if (!body.includes(tag)) return { ok: false, error: `text must contain "${tag}"` };
+      body = body.replaceAll(tag, `@${userOf(member.id)}`);
+      mentions.push(member.id);
+    }
+    if (dryRun) return { ok: true, dryRun: true, group: conf.name, mentions: mentions.length };
+    const [id] = await typeAndSend(g[0].id, [body], undefined, mentions);
+    log('sent to group', { id, chars: body.length, mentions: mentions.length });
+    return { ok: true, group: conf.name, id };
+  }
+
+  const phone = await phoneOf(to);
+  if (!phone) {
+    const { candidates } = findContact(to);
     const known = contactCount();
-    return {
-      ok: false,
-      error: known ? `no single saved contact named "${to}"` : 'no contacts synced yet; run: npm run send -- --resync',
-      candidates,
-    };
+    return { ok: false, error: known ? `no single saved contact named "${to}"` : 'no contacts synced yet; run: npm run send -- --resync', candidates };
   }
-  let phone = match.phone;
-  if (!phone && match.lid) {
-    const pn = await sock.signalRepository.lidMapping.getPNForLID(match.lid).catch(() => null);
-    phone = pn ? userOf(pn) : '';
-  }
-  if (!phone) return { ok: false, error: `no phone number known for "${match.name}"` };
-  if (dryRun) return { ok: true, dryRun: true, name: match.name, phone };
+  if (!contacts.has(phone)) return { ok: false, error: `"${to}" is not in no-wa.json; add them there first` };
+  if (dryRun) return { ok: true, dryRun: true, name: contacts.get(phone).name, phone };
 
   // Phone-number address, not LID: see the note in handle().
   const [id] = await typeAndSend(`${phone}@s.whatsapp.net`, [body]);
   log('sent to contact', { id, chars: body.length });
-  return { ok: true, name: match.name, phone, id };
+  return { ok: true, name: contacts.get(phone).name, phone, id };
+}
+
+/** Phone digits of a saved contact (exact name or number), resolving a LID. */
+async function phoneOf(query) {
+  const { match } = findContact(query);
+  if (!match) return '';
+  if (match.phone) return match.phone;
+  const pn = match.lid ? await sock.signalRepository.lidMapping.getPNForLID(match.lid).catch(() => null) : null;
+  return pn ? userOf(pn) : '';
+}
+
+/** Groups Berry is in, marked when no-wa.json lists them. Names only. */
+async function listGroups() {
+  const { groups } = loadConfig();
+  const all = Object.values(await sock.groupFetchAllParticipating());
+  return { ok: true, groups: all.map((g) => ({ name: g.subject, listed: groups.has(String(g.subject).toLowerCase()) })).sort((a, b) => b.listed - a.listed || a.name.localeCompare(b.name)) };
 }
 
 /**
@@ -377,6 +527,7 @@ async function resyncContacts() {
 startControl({
   send: sendToContact,
   find: async ({ to }) => ({ ok: true, ...findContact(to) }),
+  groups: listGroups,
   resync: resyncContacts,
 });
 

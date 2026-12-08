@@ -1,36 +1,34 @@
 # wa-listener-agents
 
-Listens to Berry's WhatsApp for messages from chosen people. When a message matches that person's filter, Claude Code drafts a reply in Berry's style (and searches the lynk.id repos first when the message is about lynk code). The result goes to **Message yourself**. The listener never replies to anyone by itself; sending to another person only happens through `npm run send` on this Mac (see below).
+Listens to Berry's WhatsApp for messages from chosen people and groups, all listed in `no-wa.json`. Per person, ordered rules decide what happens to a message: a reply drafted in Berry's style goes to **Message yourself** or straight back to the sender, Berry is only notified, or nothing. A fixed reply can skip the model ("done ber" -> "makasih mas"), and PR links from chosen developers start a code review plus security audit posted to GitHub.
 
 ## How it works
 
 1. Baileys links as a device on Berry's WhatsApp and receives messages live.
-2. Only senders listed in `no-wa.json` count, matched by phone number. In groups, only their messages that @mention Berry or reply to him.
-3. Bubbles from the same chat are merged after 45 seconds of quiet. If Berry replies to that chat during those 45 seconds, the draft is cancelled. A draft whose agent already started is still delivered.
+2. Only senders listed in `no-wa.json` count, matched by phone number. In groups, only their messages that @mention Berry or reply to him, plus PR links in a group with `prReview`.
+3. Bubbles from the same person in the same chat are merged after 45 seconds of quiet. If Berry replies to that chat during those 45 seconds, the draft is cancelled. A draft whose agent already started is still delivered.
    Messages that arrived while the Mac was offline are handled too, up to 12 hours old.
-4. `filter` check: `"*"` responds to everything; otherwise a small model (Haiku, no tools) decides if the message matches.
-5. Claude Code runs in `LYNK_DIR` with **Read, Grep, Glob only** and **no MCP servers**. The result arrives in Message yourself as three bubbles: the incoming message ending in "draft balasan:", the draft alone (ready to copy), and the technical notes (only when there are any).
+4. A matching `quick` entry answers at once without a model. Otherwise a small model with no tools picks the first `rules` entry that fits (a single `"*"` rule skips it); no fit means skip.
+5. For `self` and `sender`, Claude Code runs in `LYNK_DIR` with **Read, Grep, Glob only** and **no MCP servers**. Message yourself gets three bubbles: the incoming message ending in "draft balasan:", the draft alone (ready to copy), and the technical notes (only when there are any).
 
-## Add a person
+## Add a person or group
 
-Edit `no-wa.json` (no restart needed):
+Edit `no-wa.json` (no restart needed). Shape in `no-wa.example.json`:
 
-```json
-{ "name": "Alex", "phone": "6281234567890", "filter": "questions about our code or deploys", "reply": "self" }
-```
+- `groups[]`: `name` is the exact group subject. `send: true` lets replies, reviews and `npm run send --group` post there; groups not listed still bring mentions to Berry as drafts, but nothing is ever sent into them. `prReview`: `"block-first"` or `"reply"` (see PR reviews).
+- `contacts[].phones`: the identity (a display name is never trusted). `name` should match a row in the `chat-with-berry` skill so the right register is used.
+- `profile`: who the person is to Berry and how to answer them. It goes into every prompt, so the agent does not have to guess (e.g. that the QA writes the test cases himself).
+- `rules[]`: ordered `{ "when": "<kind of message>", "action": ... }`, first fit wins:
 
-`name` should match a row in the `chat-with-berry` skill so the right register is used.
-
-`profile` (optional) says who the person is to Berry and how to answer them (role, what they own, what they expect). It goes into the drafting prompt, so the agent does not have to guess, e.g. that a QA writes the test cases himself.
-
-`reply` decides where the draft goes:
-
-| `reply` | Where the draft goes |
+| `action` | What happens |
 |---|---|
-| `"self"` (default, also when missing) | Message yourself only; Berry copies and sends it |
-| `"sender"` | Sent straight back to that person (direct chat, or the group with the question quoted), up to 3 bubbles. A copy with the notes still goes to Message yourself, marked "sudah dibalas otomatis" |
+| `"self"` | Draft to Message yourself only; Berry copies and sends it |
+| `"sender"` | Sent straight back (direct chat, or the group with the question quoted), up to 3 bubbles, plus a copy with notes to Message yourself marked "sudah dibalas otomatis". Falls back to `self` when the notes say "perlu keputusan", the draft has a `[placeholder]`, the text looks like a secret, or the group has no `send: true` |
+| `"notify"` | No draft: Message yourself gets the message with "perlu kamu lihat sendiri" (e.g. a meeting Berry must join) |
+| `"skip"` | Nothing |
 
-A `"sender"` draft falls back to Message yourself when the notes say "perlu keputusan", when the draft has a placeholder like `[jam]`, or when it contains anything shaped like a credential. The agent also cannot read `config.py*`, `.env*`, `login-*.md`, keys or credential files in the searched folders.
+- `quick[]`: `{ "match", "quoted"?, "groups"?, "send" }`; regexes, case-insensitive. Answers in the chat, quoting the message, with no model.
+- The old one-object format (`phone`, `filter`, `reply`) still loads as a single rule.
 
 ## Ask from Message yourself
 
@@ -48,7 +46,7 @@ The command gets a ⏳ reaction, then ✅ (or ❌), and the answer arrives in th
 
 Same rules as drafts: **Read, Grep, Glob only**, no MCP servers. Commands older than 30 minutes are ignored. Notes and links in Message yourself are not touched; only `cc ...` is a command.
 
-## Send to a saved contact
+## Send to a person or group
 
 The listener keeps the names saved in Berry's phone (`data/contacts.json`, synced from WhatsApp, refreshed on every contact change). `npm run send` hands a text to the running listener through `data/control.sock`, which only this Mac user can open:
 
@@ -58,12 +56,27 @@ npm run send -- --dry-run "Fajar OO" "isi pesan"   # resolve only, nothing sent
 npm run send -- "Fajar OO" "isi pesan"             # send one bubble
 echo "isi pesan" | npm run send -- "Fajar OO"      # text from stdin
 npm run send -- --resync                           # fetch the contact list again
+npm run send -- --groups                           # groups, listed ones first
+npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid request PR ke dev https://github.com/..."
 ```
 
 - The target must be **exactly one** saved contact name (case-insensitive). `fajar` with seven Fajars is refused and the candidates are listed; a phone number of a saved contact also works.
+- Only people and groups in `no-wa.json` can be sent to (groups need `"send": true`). Anyone else is refused, even when saved in the phone.
+- `--mention "<saved name>"`: the text must contain `@<saved name>`; it is turned into a real mention of that group member.
 - Push names (what people call themselves) are never a target, only names Berry saved.
 - One bubble per call, up to 4000 characters. Sent to the phone-number address.
 - Every bubble to another person (here and in `"reply": "sender"`) shows "typing..." first: 0.7 s plus 40 ms per character, capped at 8 s, ±20% jitter, and a short gap between bubbles. Presence goes back to unavailable afterwards so the phone keeps its notifications.
+
+## PR reviews
+
+A PR link (`github.com/<REVIEW_ORG>/...`) from a contact with `"prReview": true`, in a direct chat or a group with `prReview`, starts a review. Reviews run one at a time in their own queue, so ordinary replies are not held up. Own PRs (`GH_USER`) and closed PRs are skipped.
+
+1. `block-first` groups (PR Review): request changes at once with `reviewDone.hold`, so the PR is not merged mid-review.
+2. `claude -p` runs `/code-review xhigh --comment` and then `agent-security`, both posting inline comments. It ends with `@@RESULT comments=<n>`.
+3. The listener decides: 0 comments -> approve (`reviewDone.clean`); otherwise request changes (`reviewDone.comments`). No `@@RESULT` (timeout, crash, ignored format) -> nothing is approved, Berry is told.
+4. Chat: `block-first` -> a 👍 on the request; `reply` groups and direct chats -> the `reviewDone` text, quoting the request. Message yourself always gets the result and a one-line summary.
+
+The review agent reads untrusted PR code, so it runs in `dontAsk` mode with Skill, Agent, Read, Grep, Glob and `Bash(gh *)` only, without hooks, with no GitHub token in its environment. `gh` resolves to `bin/gh` -> `scripts/gh-guard.js`, which allows `pr view|diff|checks`, comment-only reviews, PR/issue comments and GET calls inside `REVIEW_ORG`, and refuses merge, approve, request changes, other orgs, file uploads and `auth`. The token is fetched inside the guard per call. `WA_REVIEW_DRY=1` prints guarded writes instead of running them.
 
 ## Run
 
@@ -82,7 +95,7 @@ First start opens a QR (`data/qr.png`). Scan it from the phone: WhatsApp > Linke
 ## Safety notes
 
 - `data/auth` is a full login to the WhatsApp account. It stays out of git and is mode 700.
-- Message text is treated as untrusted. The agent cannot write files, run commands, browse, or send messages. Nothing that arrives over WhatsApp can trigger a send: only `npm run send` through the control socket can. A `cc` command can only search the folders listed in `folders.json`.
+- Message text is treated as untrusted. The drafting agent cannot write files, run commands, browse, or send messages. Sends happen only from the listener's own logic (`sender` rules, `quick`, review results, all limited to `no-wa.json`) or `npm run send` through the control socket. The review agent's only side effect is PR comments, through the guard. A `cc` command can only search the folders listed in `folders.json`.
 - Anyone who can send from this WhatsApp account can run `cc` commands. That is why they stay read-only.
 - Message content is sent to Claude (Anthropic) for drafting. Only list people whose messages may be processed that way.
-- Baileys is an unofficial client. Drafts and `cc` answers go to Berry's own chat, except for contacts set to `"reply": "sender"`, which get the reply directly. Keep that list short (people who expect it) and never add bulk sends: an unofficial client that auto-replies a lot raises ban risk.
+- Baileys is an unofficial client. Drafts and `cc` answers go to Berry's own chat, except for `sender` rules, `quick` replies and review results. Keep that list short (people who expect it) and never add bulk sends: an unofficial client that auto-replies a lot raises ban risk.

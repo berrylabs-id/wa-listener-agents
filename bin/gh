@@ -1,0 +1,3 @@
+#!/bin/sh
+# The review agent's gh: every call goes through the guard.
+exec node "$(dirname "$0")/../scripts/gh-guard.js" "$@"

@@ -6,38 +6,80 @@ const env = (key, fallback) => process.env[key] ?? fallback;
 const ROOT = resolve(import.meta.dirname, '..');
 const CONTACTS_FILE = join(ROOT, 'no-wa.json');
 
+const ACTIONS = new Set(['self', 'sender', 'notify', 'skip']);
+
 /**
- * The people to listen to, keyed by phone digits. Read again on every message,
- * so editing no-wa.json needs no restart. The phone number is the identity: a
- * display name is never trusted, because anyone can give themselves any display name.
- * A broken file keeps the last good list instead of silently listening to nobody.
+ * no-wa.json: who to listen to, how to answer them, and which groups count.
+ * Read again on every message, so editing it needs no restart. A broken file
+ * keeps the last good copy instead of silently listening to nobody.
+ *
+ *   { "groups": [ { "name", "send", "prReview": "block-first" | "reply" } ],
+ *     "contacts": [ { "name", "phones", "profile", "rules", "quick", "prReview", ... } ] }
+ *
+ * The phone number is the identity: a display name is never trusted, because
+ * anyone can give themselves any display name. The old format (a bare array
+ * with "filter" and "reply") still loads as one rule.
  */
-let lastGood = new Map();
-export function loadContacts() {
+let lastGood = { contacts: new Map(), groups: new Map() };
+
+function parseContact(c) {
+  const phones = [...(c.phones ?? []), c.phone].map((p) => String(p ?? '').replace(/\D/g, '')).filter(Boolean);
+  if (!phones.length || !c.name) return null;
+  let rules = (c.rules ?? []).map((r) => ({ when: String(r.when ?? '').trim(), action: ACTIONS.has(r.action) ? r.action : 'self' }));
+  if (!rules.length) {
+    // Old format: one filter, one destination.
+    rules = [{ when: String(c.filter ?? '*').trim() || '*', action: c.reply === 'sender' ? 'sender' : 'self' }];
+  }
+  return {
+    name: String(c.name),
+    phones,
+    phone: phones[0],
+    // Who this person is to Berry and how to answer them. Goes into the drafting prompt.
+    profile: String(c.profile ?? '').trim(),
+    // Ordered; the classifier picks the first that fits, no match = skip.
+    rules: rules.filter((r) => r.when),
+    // Fixed replies without any model, e.g. "done ber" to a PR request -> "makasih mas".
+    quick: (c.quick ?? []).map((q) => ({
+      match: new RegExp(q.match, 'i'),
+      quoted: q.quoted ? new RegExp(q.quoted, 'i') : null,
+      groups: (q.groups ?? []).map((g) => String(g).toLowerCase()),
+      send: String(q.send ?? '').trim(),
+    })).filter((q) => q.send),
+    // PR links from this person in a review group start a code review + security audit.
+    prReview: c.prReview === true,
+    reviewDone: { comments: c.reviewDone?.comments ?? 'done review, ada komentar', clean: c.reviewDone?.clean ?? 'done review, aman' },
+    reviewNote: String(c.reviewNote ?? '').trim(),
+  };
+}
+
+export function loadConfig() {
   try {
-    const list = JSON.parse(readFileSync(CONTACTS_FILE, 'utf8'));
-    const map = new Map();
+    const raw = JSON.parse(readFileSync(CONTACTS_FILE, 'utf8'));
+    const list = Array.isArray(raw) ? raw : (raw.contacts ?? []);
+    const contacts = new Map();
     for (const c of list) {
-      const phone = String(c.phone ?? '').replace(/\D/g, '');
-      if (!phone || !c.name) continue;
-      map.set(phone, {
-        name: String(c.name),
-        phone,
-        filter: String(c.filter ?? '*').trim() || '*',
-        // "sender": the draft is sent straight back to this person. Anything else
-        // (or nothing) keeps the safe default: the draft goes to Message yourself.
-        reply: c.reply === 'sender' ? 'sender' : 'self',
-        // Who this person is to Berry and how to answer them: role, what they own,
-        // what they expect. Goes into the drafting prompt as background.
-        profile: String(c.profile ?? '').trim(),
+      const parsed = parseContact(c);
+      if (parsed) for (const p of parsed.phones) contacts.set(p, parsed);
+    }
+    const groups = new Map();
+    for (const g of Array.isArray(raw) ? [] : (raw.groups ?? [])) {
+      if (!g?.name) continue;
+      groups.set(String(g.name).toLowerCase(), {
+        name: String(g.name),
+        // Berry may send into this group (npm run send --group, replies, reviews).
+        send: g.send === true,
+        prReview: ['block-first', 'reply'].includes(g.prReview) ? g.prReview : '',
       });
     }
-    lastGood = map;
+    lastGood = { contacts, groups };
   } catch (e) {
-    console.error(new Date().toISOString(), 'no-wa.json unreadable, keeping previous list:', e.message);
+    console.error(new Date().toISOString(), 'no-wa.json unreadable, keeping previous copy:', e.message);
   }
   return lastGood;
 }
+
+export const loadContacts = () => loadConfig().contacts;
+export const loadGroups = () => loadConfig().groups;
 
 const FOLDERS_FILE = join(ROOT, 'folders.json');
 
@@ -69,6 +111,13 @@ export const config = {
   // gap turns them into one question instead of three half-questions.
   batchQuietMs: Number(env('BATCH_QUIET_MS', 45_000)),
   agentTimeoutMs: Number(env('AGENT_TIMEOUT_MS', 600_000)),
+  // A code review plus a security audit on a big PR takes a while.
+  reviewTimeoutMs: Number(env('REVIEW_TIMEOUT_MS', 45 * 60_000)),
+  // GitHub: the account reviews are posted as, the real gh binary, and the only
+  // org whose PRs may be reviewed.
+  ghUser: env('GH_USER', 'berryfrmnn'),
+  ghBin: env('GH_BIN', '/opt/homebrew/bin/gh'),
+  reviewOrg: env('REVIEW_ORG', 'LynkIndonesiaMakmur'),
   // Messages that arrive late after the Mac slept are still worth answering,
   // but not last week's.
   maxMessageAgeMs: Number(env('MAX_MESSAGE_AGE_MS', 12 * 3600_000)),
