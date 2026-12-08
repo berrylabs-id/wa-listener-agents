@@ -78,6 +78,38 @@ function contextOf(content) {
   return key ? content[key].contextInfo : undefined;
 }
 
+// ---- recent chat lines -----------------------------------------------------------
+
+// The last lines of each chat, so a follow-up like "role ini ..." is read in the
+// conversation it belongs to. Memory only, never written to disk: a private chat
+// can hold credentials. Direct chats are keyed by phone (LID and phone jids differ).
+const CHAT_KEEP = 12;
+const CHAT_TTL_MS = 24 * 3600_000;
+const chatLog = new Map(); // group jid or phone -> [{ id, who, text, at }]
+
+function note(chat, id, who, text) {
+  if (!chat || !text) return;
+  const lines = (chatLog.get(chat) ?? []).filter((l) => l.id !== id && Date.now() - l.at < CHAT_TTL_MS);
+  lines.push({ id, who, text: text.slice(0, 500), at: Date.now() });
+  chatLog.set(chat, lines.slice(-CHAT_KEEP));
+}
+
+/** Earlier lines of a chat (the batch being answered left out), plus Berry's review comments on PRs linked there. */
+async function chatContext(chat, skipIds) {
+  const lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && Date.now() - l.at < CHAT_TTL_MS);
+  if (!lines.length) return '';
+  const history = lines.map((l) => `${l.who}: ${l.text}`).join('\n');
+  const urls = [...new Set(lines.flatMap((l) => prLinks(l.text)))].slice(-3);
+  const reviews = [];
+  for (const url of urls) {
+    const [, owner, repo, n] = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
+    const jq = `.[] | select(.user.login == "${config.ghUser}") | "- \\(.path):\\(.line // .original_line // "") \\(.body)"`;
+    const out = await gh(['api', `repos/${owner}/${repo}/pulls/${n}/comments`, '--paginate', '--jq', jq]).catch(() => '');
+    if (out.trim()) reviews.push(`${url}\n${out.trim().slice(0, 3000)}`);
+  }
+  return `${history}${reviews.length ? `\n\n=== Berry's review comments on PRs linked above ===\n${reviews.join('\n\n')}` : ''}`;
+}
+
 // ---- batching: one job per chat after a quiet gap -----------------------------
 
 const pending = new Map(); // chatJid -> { contact, where, parts: [], timer }
@@ -109,6 +141,8 @@ async function handle({ contact, where, parts }) {
     .map((l) => `> ${l}`)
     .join('\n');
   log('job', { name: contact.name, where: where.kind, bubbles: parts.length, chars: text.length });
+  const chatKey = where.kind === 'group' ? last.key.remoteJid : contact.phone;
+  const context = await chatContext(chatKey, new Set(parts.map((p) => p.msg?.key?.id)));
 
   // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model.
   const quick = where.send ? quickReply(contact, where, text, quoted) : '';
@@ -121,7 +155,7 @@ async function handle({ contact, where, parts }) {
 
   let rule;
   try {
-    rule = await classify({ contact, text, quoted });
+    rule = await classify({ contact, text, quoted, context });
   } catch (e) {
     log('classify error', e.message);
     rule = { action: 'self' };
@@ -140,7 +174,7 @@ async function handle({ contact, where, parts }) {
   let reply;
   try {
     log('respond', { action: rule.action });
-    reply = splitReply(await respond({ contact, text, quoted, where: origin }));
+    reply = splitReply(await respond({ contact, text, quoted, where: origin, context }));
   } catch (e) {
     log('agent error', e.message);
     reply = { draft: '', notes: `agent gagal: ${e.message.slice(0, 200)}` };
@@ -411,6 +445,7 @@ async function onOwnMessage(msg) {
   const text = textOf(extractMessageContent(msg.message)).trim();
 
   if (isJidGroup(chatJid) || !isMe(chatJid)) {
+    note(isJidGroup(chatJid) ? chatJid : await senderPhone(chatJid, key.remoteJidAlt), key.id, 'BERRY', text);
     // Berry answered this chat himself, so a draft still waiting for the quiet
     // gap is no longer wanted. A draft whose agent already started is still
     // delivered: Berry decided that is fine.
@@ -479,6 +514,7 @@ async function onMessage(msg) {
   const text = textOf(content).trim();
   if (!text) return;
   const ctx = contextOf(content);
+  note(group ? chatJid : phone, key.id, contact.name, text);
 
   const prUrls = contact.prReview ? prLinks(text) : [];
   let where = { kind: 'direct', send: true };
