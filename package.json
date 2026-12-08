@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
-    "check": "node --test src/*.test.js"
+    "check": "node --test src/*.test.js",
+    "send": "node scripts/send.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.2",

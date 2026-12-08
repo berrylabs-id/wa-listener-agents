@@ -1,6 +1,6 @@
 # wa-listener-agents
 
-Listens to Berry's WhatsApp for messages from chosen people. When a message matches that person's filter, Claude Code drafts a reply in Berry's style (and searches the lynk.id repos first when the message is about lynk code). The result goes to **Message yourself**. Nothing is ever sent to the other person.
+Listens to Berry's WhatsApp for messages from chosen people. When a message matches that person's filter, Claude Code drafts a reply in Berry's style (and searches the lynk.id repos first when the message is about lynk code). The result goes to **Message yourself**. The listener never replies to anyone by itself; sending to another person only happens through `npm run send` on this Mac (see below).
 
 ## How it works
 
@@ -37,6 +37,22 @@ The command gets a ⏳ reaction, then ✅ (or ❌), and the answer arrives in th
 
 Same rules as drafts: **Read, Grep, Glob only**, no MCP servers. Commands older than 30 minutes are ignored. Notes and links in Message yourself are not touched; only `cc ...` is a command.
 
+## Send to a saved contact
+
+The listener keeps the names saved in Berry's phone (`data/contacts.json`, synced from WhatsApp, refreshed on every contact change). `npm run send` hands a text to the running listener through `data/control.sock`, which only this Mac user can open:
+
+```sh
+npm run send -- --find fajar                       # list saved contacts that match
+npm run send -- --dry-run "Fajar OO" "isi pesan"   # resolve only, nothing sent
+npm run send -- "Fajar OO" "isi pesan"             # send one bubble
+echo "isi pesan" | npm run send -- "Fajar OO"      # text from stdin
+npm run send -- --resync                           # fetch the contact list again
+```
+
+- The target must be **exactly one** saved contact name (case-insensitive). `fajar` with seven Fajars is refused and the candidates are listed; a phone number of a saved contact also works.
+- Push names (what people call themselves) are never a target, only names Berry saved.
+- One bubble per call, up to 4000 characters. Sent to the phone-number address.
+
 ## Run
 
 ```sh
@@ -54,7 +70,7 @@ First start opens a QR (`data/qr.png`). Scan it from the phone: WhatsApp > Linke
 ## Safety notes
 
 - `data/auth` is a full login to the WhatsApp account. It stays out of git and is mode 700.
-- Message text is treated as untrusted. The agent cannot write files, run commands, browse, or send messages. A `cc` command can only search the folders listed in `folders.json`.
+- Message text is treated as untrusted. The agent cannot write files, run commands, browse, or send messages. Nothing that arrives over WhatsApp can trigger a send: only `npm run send` through the control socket can. A `cc` command can only search the folders listed in `folders.json`.
 - Anyone who can send from this WhatsApp account can run `cc` commands. That is why they stay read-only.
 - Message content is sent to Claude (Anthropic) for drafting. Only list people whose messages may be processed that way.
-- Baileys is an unofficial client. This listener only reads and writes to Berry's own chat, which keeps ban risk low; do not add auto-replies to other people.
+- Baileys is an unofficial client. Drafts and `cc` answers only go to Berry's own chat. Sends to other people are manual, one at a time, which keeps ban risk low; do not add auto-replies or bulk sends.

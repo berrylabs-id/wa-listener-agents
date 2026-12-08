@@ -15,6 +15,8 @@ import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
 import { ask, respond, splitReply, wanted } from './agent.js';
 import { config, loadContacts, loadFolders } from './config.js';
+import { contactCount, findContact, mergeContacts } from './contacts.js';
+import { startControl } from './control.js';
 
 const AUTH_DIR = join(config.dataDir, 'auth');
 const SEEN_FILE = join(config.dataDir, 'seen.json');
@@ -235,10 +237,72 @@ async function onMessage(msg) {
   collect(chatJid, contact, where, { text, quoted });
 }
 
+// ---- sending to a saved contact (npm run send) ----------------------------------
+
+const MAX_SEND_CHARS = 4000;
+
+/**
+ * Sends one text to a contact saved in Berry's phone. Only reachable from the
+ * control socket, which only Berry's Mac user can open: nothing that arrives
+ * over WhatsApp, and no agent run by this listener, can trigger it.
+ */
+async function sendToContact({ to, text, dryRun }) {
+  if (!me.jid) return { ok: false, error: 'not connected to WhatsApp yet' };
+  const body = String(text ?? '').trim();
+  if (!body) return { ok: false, error: 'empty text' };
+  if (body.length > MAX_SEND_CHARS) return { ok: false, error: `text longer than ${MAX_SEND_CHARS} chars` };
+
+  const { match, candidates } = findContact(to);
+  if (!match) {
+    const known = contactCount();
+    return {
+      ok: false,
+      error: known ? `no single saved contact named "${to}"` : 'no contacts synced yet; run: npm run send -- --resync',
+      candidates,
+    };
+  }
+  let phone = match.phone;
+  if (!phone && match.lid) {
+    const pn = await sock.signalRepository.lidMapping.getPNForLID(match.lid).catch(() => null);
+    phone = pn ? userOf(pn) : '';
+  }
+  if (!phone) return { ok: false, error: `no phone number known for "${match.name}"` };
+  if (dryRun) return { ok: true, dryRun: true, name: match.name, phone };
+
+  // Phone-number address, not LID: see the note in handle().
+  const sent = await sock.sendMessage(`${phone}@s.whatsapp.net`, { text: body });
+  log('sent to contact', { id: sent?.key?.id, chars: body.length });
+  return { ok: true, name: match.name, phone, id: sent?.key?.id };
+}
+
+/**
+ * Address-book names come from the critical_unblock_low app-state collection.
+ * Dropping its local version makes WhatsApp send a full snapshot, which replays
+ * every saved contact as contacts.upsert. Same thing a fresh pairing does.
+ */
+async function resyncContacts() {
+  if (!me.jid) return { ok: false, error: 'not connected to WhatsApp yet' };
+  await authState.keys.set({ 'app-state-sync-version': { critical_unblock_low: null } });
+  await sock.resyncAppState(['critical_unblock_low'], true);
+  // The contacts.upsert events are buffered and land just after this returns;
+  // "contacts saved" in the log has the count.
+  log('contacts resync requested');
+  return { ok: true, note: 'contacts arrive in a moment; check with --find <name>' };
+}
+
+startControl({
+  send: sendToContact,
+  find: async ({ to }) => ({ ok: true, ...findContact(to) }),
+  resync: resyncContacts,
+});
+
 // ---- connection ---------------------------------------------------------------
+
+let authState;
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  authState = state;
   sock = makeWASocket({
     // No `version`: shapa-wa found that announcing the latest WhatsApp version
     // from a library built for an older protocol breaks the handshake (408s).
@@ -255,6 +319,10 @@ async function start() {
   });
 
   sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('contacts.upsert', (list) => {
+    const changed = mergeContacts(list);
+    if (changed) log('contacts saved', { changed, total: contactCount() });
+  });
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (qr) {
@@ -270,7 +338,10 @@ async function start() {
         lid: userOf(sock.user?.lid),
         jid: jidNormalizedUser(sock.user?.id),
       };
-      log('connected', { watching: [...loadContacts().values()].map((c) => c.name) });
+      log('connected', { watching: [...loadContacts().values()].map((c) => c.name), savedContacts: contactCount() });
+      // First run with the contact store: the snapshot came at pairing and was
+      // never kept, so ask for it once.
+      if (contactCount() === 0) resyncContacts().catch((e) => log('contacts resync failed', e.message));
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
