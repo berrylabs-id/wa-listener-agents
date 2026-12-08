@@ -53,6 +53,17 @@ const NO_SECRETS = [
   'Read(**/.github-account.md)',
 ];
 
+/**
+ * Read, Grep and Glob limited to one folder, everything else denied without a
+ * prompt. Without it a search could wander into ~/Documents or other apps'
+ * data, and macOS asks Berry for "node" access (the listener is the
+ * responsible process for every child it starts).
+ */
+const onlyIn = (dir) => {
+  const root = `/${dir.replace(/\/+$/, '')}/**`;
+  return ['--permission-mode', 'dontAsk', '--allowedTools', `Read(${root})`, `Grep(${root})`, `Glob(${root})`];
+};
+
 const repos = () => {
   try {
     return readdirSync(config.lynkDir, { withFileTypes: true })
@@ -124,7 +135,7 @@ ${style}`;
 ${quoted ? `(replying to: ${quoted})\n` : ''}${text}
 </message>`;
   return runClaude(
-    [...base(config.researchModel), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    [...base(config.researchModel), ...onlyIn(config.lynkDir), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
     prompt,
     config.lynkDir,
   );
@@ -141,7 +152,7 @@ OUTPUT for a WhatsApp chat, in Indonesian, plain text (no markdown headings, no 
 - then up to 8 bullets: <path:line> <one sentence>
 - end with "belum pasti: ..." only if something could not be verified`;
   return runClaude(
-    [...base(config.researchModel), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
+    [...base(config.researchModel), ...onlyIn(folderPath), ...NO_SECRETS, '--append-system-prompt', system, '--tools', 'Read', 'Grep', 'Glob'],
     question,
     folderPath,
   );
@@ -180,16 +191,11 @@ Final output, last two lines exactly:
       // the Bash(gh *) rule, so every gh call would be denied.
       '--settings',
       '{"disableAllHooks":true}',
-      '--permission-mode',
-      'dontAsk',
-      ...NO_SECRETS,
-      '--allowedTools',
+      ...onlyIn(config.lynkDir),
       'Skill',
       'Agent',
-      'Read',
-      'Grep',
-      'Glob',
       'Bash(gh *)',
+      ...NO_SECRETS,
       '--append-system-prompt',
       system,
     ],
