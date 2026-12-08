@@ -76,7 +76,16 @@ A PR link (`github.com/<REVIEW_ORG>/...`) from a contact with `"prReview": true`
 3. The listener decides: 0 comments -> approve (`reviewDone.clean`); otherwise request changes (`reviewDone.comments`). No `@@RESULT` (timeout, crash, ignored format) -> nothing is approved, Berry is told.
 4. Chat: `block-first` -> a 👍 on the request, and with findings the group's `notifyGroup` gets `reviewDone.notify` + the PR link, mentioning the author (`@{mention}`); `reply` groups and direct chats -> the `reviewDone` text, quoting the request. Message yourself always gets the result and a one-line summary.
 
-The review agent reads untrusted PR code, so it runs in `dontAsk` mode with Skill, Agent, Read, Grep, Glob and `Bash(gh *)` only, without hooks, with no GitHub token in its environment. `gh` resolves to `bin/gh` -> `scripts/gh-guard.js`, which allows `pr view|diff|checks`, comment-only reviews, PR/issue comments and GET calls inside `REVIEW_ORG`, and refuses merge, approve, request changes, other orgs, file uploads and `auth`. The token is fetched inside the guard per call. `WA_REVIEW_DRY=1` prints guarded writes instead of running them.
+### Re-review (Berry, 2026-12-08)
+
+Berry's account posted the threads, so the agent also closes them and approves.
+
+- Trigger: the PR link again, or a message from a `prReview` contact like "sudah di fix", "udah dicommit", "dah push", "cek lagi" (no link needed: the PRs that person sent in the last 3 days are used).
+- It runs only when Berry's account reviewed the PR before (hold reviews do not count) and the PR has commits after that review. Otherwise: no new commits -> Berry is told; never reviewed -> a "sudah di fix" is ignored.
+- The agent (`rereview`) gets the open threads Berry's account started, with the author's replies. Fixed in the new commits, low, or intentional with a fitting reason -> reply and resolve. A `[security]` finding or a bug the PR introduced stays open unless the code fixes it. Then `/code-review xhigh` and `agent-security` comment only on lines the new commits changed.
+- The listener counts the threads still open itself. Approve only with 0 new comments, 0 open threads, and no push during the run; otherwise request changes.
+
+The review agent reads untrusted PR code, so it runs in `dontAsk` mode with Skill, Agent, Read, Grep, Glob and `Bash(gh *)` only, without hooks, with no GitHub token in its environment. `gh` resolves to `bin/gh` -> `scripts/gh-guard.js`, which allows `pr view|diff|checks`, comment-only reviews, PR/issue comments, GET calls inside `REVIEW_ORG`, and one graphql call (`resolveReviewThread`, only on a thread in `REVIEW_ORG` that `GH_USER` started), and refuses merge, approve, request changes, other orgs, file uploads and `auth`. The token is fetched inside the guard per call. `WA_REVIEW_DRY=1` prints guarded writes instead of running them.
 
 ## Run
 

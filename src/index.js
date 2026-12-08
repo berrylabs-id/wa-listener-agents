@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { ask, classify, parseReview, respond, review, splitReply } from './agent.js';
+import { ask, classify, parseReview, rereview, respond, review, splitReply } from './agent.js';
 import { config, loadConfig, loadContacts, loadFolders } from './config.js';
 import { contactCount, findContact, mergeContacts } from './contacts.js';
 import { startControl } from './control.js';
@@ -294,6 +294,45 @@ function gh(args) {
   );
 }
 
+// "sudah di fix", "udah dipush", "done revisi", "cek lagi": an author saying the
+// review was addressed, usually without the link. Both halves must appear.
+const FIX_STATUS = /\b(udah|uda|sudah|dah|done|beres|selesai|kelar)\b/i;
+const FIX_ACTION = /\b(di ?fix|fix(ed)?|di ?commit|commit|di ?push|push(ed)?|update|revisi|di ?revisi|benerin|dibenerin|perbaiki|diperbaiki)\b/i;
+const RECHECK = /\b(cek|review|check) ?(lagi|ulang)\b|\bre-?review\b/i;
+const saysFixed = (text) => (FIX_STATUS.test(text) && FIX_ACTION.test(text)) || RECHECK.test(text);
+
+const prRef = (url) => url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/).slice(1);
+
+/**
+ * The commit Berry's account last finished a review on, or '' if it never
+ * reviewed this PR. Hold reviews ("direview code dulu") are skipped: they are
+ * posted on the new head when a link arrives and say nothing about the code.
+ */
+async function lastReviewedSha(url) {
+  const [o, r, n] = prRef(url);
+  const holds = new Set(['direview code dulu yaa', ...[...loadContacts().values()].map((c) => c.reviewDone.hold)]);
+  // One JSON object per line (@json), so --paginate pages simply concatenate.
+  const out = await gh(['api', `repos/${o}/${r}/pulls/${n}/reviews`, '--paginate', '--jq', `.[] | select(.user.login == "${config.ghUser}") | {body, commit_id} | @json`]);
+  const reviews = out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return reviews.filter((x) => !holds.has(x.body)).at(-1)?.commit_id ?? '';
+}
+
+/** Unresolved review threads that Berry's account started, with the replies. */
+async function openThreads(url) {
+  const [o, r, n] = prRef(url);
+  const q = `query{repository(owner:"${o}",name:"${r}"){pullRequest(number:${n}){reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:20){nodes{databaseId author{login} body}}}}}}}`;
+  const out = JSON.parse(await gh(['api', 'graphql', '-f', `query=${q}`]));
+  return out.data.repository.pullRequest.reviewThreads.nodes
+    .filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login === config.ghUser)
+    .map((t) => ({
+      id: t.id,
+      path: t.path,
+      line: t.line,
+      outdated: t.isOutdated,
+      comments: t.comments.nodes.map((c) => ({ id: c.databaseId, by: c.author?.login, body: c.body.slice(0, 2000) })),
+    }));
+}
+
 const inReview = new Set();
 const held = new Map(); // url -> promise of the hold, so runReview waits for it
 
@@ -347,7 +386,9 @@ function scheduleReviews(contact, where, parts) {
     reviewBatches.set(key, batch);
     batch.open++;
     if (msg) batch.msg = msg;
-    reviewSlot(() => runReview(contact, where, msg, url))
+    // Follow-up only when no message in the batch linked this PR explicitly.
+    const followUp = parts.filter((p) => p.prUrls?.includes(url)).every((p) => p.followUp);
+    reviewSlot(() => runReview(contact, where, msg, url, followUp))
       .then((r) => r && batch.done.push(r))
       .catch((e) => {
         log('review failed', e.message);
@@ -384,16 +425,27 @@ async function reportBatch(contact, where, { msg, done }) {
  * reply (other groups, direct chats): review, approve or request changes, then
  * answer in the chat. A review that did not report its result never approves.
  */
-async function runReview(contact, where, msg, url) {
+async function runReview(contact, where, msg, url, followUp = false) {
   const mode = where.kind === 'group' ? where.prReview || 'reply' : 'reply';
   const self = (t) => sock.sendMessage(me.jid, { text: `🧪 *review* ${url}\ndari ${contact.name}: ${t}` });
-  const pr = JSON.parse(await gh(['pr', 'view', url, '--json', 'author,state,title']));
+  const pr = JSON.parse(await gh(['pr', 'view', url, '--json', 'author,state,title,headRefOid']));
   if (pr.state !== 'OPEN' || pr.author?.login === config.ghUser) {
     log('review skipped', { url, state: pr.state });
-    await self(`dilewati (${pr.state === 'OPEN' ? 'PR milik sendiri' : pr.state})`);
+    if (!followUp) await self(`dilewati (${pr.state === 'OPEN' ? 'PR milik sendiri' : pr.state})`);
     return;
   }
-  log('review start', { url, mode });
+  // Reviewed before: re-review (close our threads, review only the new commits).
+  const since = await lastReviewedSha(url);
+  if (followUp && !since) {
+    log('follow-up skipped: never reviewed', { url });
+    return;
+  }
+  if (since && since === pr.headRefOid) {
+    log('re-review skipped: no new commits', { url });
+    await self(`belum ada commit baru sejak review terakhir, tidak direview ulang`);
+    return;
+  }
+  log('review start', { url, mode, rereview: !!since });
   if (mode === 'block-first') {
     // Normally already sent by holdPr when the link arrived.
     if (!(await (held.get(url) ?? Promise.resolve(false)))) await gh(['pr', 'review', url, '--request-changes', '-b', contact.reviewDone.hold]);
@@ -402,7 +454,14 @@ async function runReview(contact, where, msg, url) {
 
   let result;
   try {
-    result = parseReview(await review({ prUrl: url, contact }));
+    if (since) {
+      const threads = await openThreads(url);
+      result = parseReview(await rereview({ prUrl: url, contact, sinceSha: since, headSha: pr.headRefOid, threads }));
+      // Counted here, not taken from the agent: approve needs every thread closed.
+      if (result.comments !== null) result.open = (await openThreads(url)).length;
+    } else {
+      result = parseReview(await review({ prUrl: url, contact }));
+    }
   } catch (e) {
     result = { comments: null, summary: `agent gagal: ${e.message.slice(0, 200)}` };
   }
@@ -411,12 +470,16 @@ async function runReview(contact, where, msg, url) {
     await self(`review tidak selesai, PR tidak di-approve. ${result.summary}`);
     return;
   }
-  const clean = result.comments === 0;
+  // A push during the review means the approve would cover code nobody read.
+  const head = JSON.parse(await gh(['pr', 'view', url, '--json', 'headRefOid'])).headRefOid;
+  const moved = head !== pr.headRefOid;
+  const clean = result.comments === 0 && !result.open && !moved;
   await gh(['pr', 'review', url, clean ? '--approve' : '--request-changes', '-b', clean ? contact.reviewDone.clean : contact.reviewDone.comments]);
   // Reacts stay per message; text answers and notifies go out per batch (reportBatch).
   if (msg && (mode === 'block-first' || where.reactOnly)) await react(msg.key, '👍');
-  log('review done', { url, comments: result.comments });
-  await self(`${clean ? '✅ approve' : `❌ request changes, ${result.comments} komentar`} · ${pr.title}\n${result.summary}`);
+  log('review done', { url, comments: result.comments, open: result.open, moved });
+  const why = [result.comments && `${result.comments} komentar baru`, result.open && `${result.open} thread masih terbuka`, moved && 'ada push baru selama review'].filter(Boolean).join(', ');
+  await self(`${clean ? '✅ approve' : `❌ request changes, ${why}`}${since ? ' (re-review)' : ''} · ${pr.title}\n${result.summary}`);
   return { url, clean };
 }
 
@@ -584,6 +647,10 @@ async function onMessage(msg) {
   rememberPrs(phone, prLinks(text));
 
   const prUrls = contact.prReview ? prLinks(text) : [];
+  // "sudah di fix" without a link: the PRs this person sent lately. runReview
+  // only acts on those Berry's account reviewed and that got new commits.
+  const followUp = !!contact.prReview && !prUrls.length && saysFixed(text);
+  if (followUp) prUrls.push(...(recentPrs[phone] ?? []).filter((p) => Date.now() - p.at < PR_TTL_MS).map((p) => p.url));
   let where = { kind: 'direct', send: true };
   if (group) {
     if (!groupNames.has(chatJid)) {
@@ -606,10 +673,10 @@ async function onMessage(msg) {
   remember(key.id);
   // block-first must not wait for the 45 s quiet gap: Ali has merged 12 s after
   // a link was posted (PR 3095). Hold the PR now; the review follows later.
-  if (where.prReview === 'block-first') for (const url of prUrls) holdPr(contact, url);
+  if (where.prReview === 'block-first' && !followUp) for (const url of prUrls) holdPr(contact, url);
   const quoted = textOf(extractMessageContent(ctx?.quotedMessage)).slice(0, 300);
   log('matched', { id: key.id, name: contact.name, where: where.kind, chars: text.length });
-  collect(chatJid, contact, where, { text, quoted, msg, prUrls });
+  collect(chatJid, contact, where, { text, quoted, msg, prUrls, followUp });
 }
 
 // ---- sending to a saved contact (npm run send) ----------------------------------
