@@ -69,7 +69,7 @@ npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid
 
 ## PR reviews
 
-A PR link (`github.com/<REVIEW_ORG>/...`) from a contact with `"prReview": true`, in a direct chat or a group with `prReview`, starts a review. Reviews run one at a time in their own queue, so ordinary replies are not held up. Own PRs (`GH_USER`) and closed PRs are skipped.
+A PR link (`github.com/<REVIEW_ORG>/...`) from a contact with `"prReview": true`, in a direct chat or a group with `prReview`, starts a review. Reviews run apart from ordinary replies, up to 3 at once (`REVIEW_PARALLEL`); more wait for a free slot. Own PRs (`GH_USER`) and closed PRs are skipped.
 
 1. `block-first` groups (PR Review): request changes at once with `reviewDone.hold`, so the PR is not merged mid-review.
 2. `claude -p` runs `/code-review xhigh --comment` and then `agent-security`, both posting inline comments. It ends with `@@RESULT comments=<n>`.

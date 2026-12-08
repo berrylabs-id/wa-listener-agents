@@ -47,7 +47,11 @@ function parseContact(c) {
     })).filter((q) => q.send),
     // PR links from this person in a review group start a code review + security audit.
     prReview: c.prReview === true,
-    reviewDone: { comments: c.reviewDone?.comments ?? 'done review, ada komentar', clean: c.reviewDone?.clean ?? 'done review, aman' },
+    reviewDone: {
+      hold: c.reviewDone?.hold ?? 'direview code dulu yaa',
+      comments: c.reviewDone?.comments ?? 'done review, ada komentar',
+      clean: c.reviewDone?.clean ?? 'done review, aman',
+    },
     reviewNote: String(c.reviewNote ?? '').trim(),
   };
 }
@@ -117,6 +121,8 @@ export const config = {
   agentTimeoutMs: Number(env('AGENT_TIMEOUT_MS', 600_000)),
   // A code review plus a security audit on a big PR takes a while.
   reviewTimeoutMs: Number(env('REVIEW_TIMEOUT_MS', 45 * 60_000)),
+  // Reviews at the same time; each is an Opus run with subagents.
+  reviewParallel: Math.max(1, Number(env('REVIEW_PARALLEL', 3))),
   // GitHub: the account reviews are posted as, the real gh binary, and the only
   // org whose PRs may be reviewed.
   ghUser: env('GH_USER', 'berryfrmnn'),

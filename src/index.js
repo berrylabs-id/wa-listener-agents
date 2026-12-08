@@ -212,17 +212,32 @@ function holdPr(contact, url) {
     });
   held.set(url, p);
 }
-// Reviews run in their own line: one can take half an hour and must not hold up
-// ordinary replies.
-let reviewQueue = Promise.resolve();
+// Reviews run apart from ordinary replies (one can take half an hour), up to
+// REVIEW_PARALLEL at once; the rest wait for a free slot.
+let reviewsRunning = 0;
+const reviewWaiting = [];
+function reviewSlot(job) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      reviewsRunning++;
+      job()
+        .then(resolve, reject)
+        .finally(() => {
+          reviewsRunning--;
+          reviewWaiting.shift()?.();
+        });
+    };
+    if (reviewsRunning < config.reviewParallel) start();
+    else reviewWaiting.push(start);
+  });
+}
 
 function scheduleReviews(contact, where, parts) {
   const msg = parts.at(-1).msg ?? null;
   for (const url of new Set(parts.flatMap((p) => p.prUrls ?? []))) {
     if (inReview.has(url)) continue;
     inReview.add(url);
-    reviewQueue = reviewQueue
-      .then(() => runReview(contact, where, msg, url))
+    reviewSlot(() => runReview(contact, where, msg, url))
       .catch((e) => {
         log('review failed', e.message);
         return sock.sendMessage(me.jid, { text: `🧪 *review* ${url}\ngagal: ${e.message.slice(0, 200)}` }).catch(() => {});

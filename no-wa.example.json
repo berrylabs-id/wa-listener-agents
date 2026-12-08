@@ -21,7 +21,7 @@
       ],
       "prReview": false,
       "reviewNote": "<optional: language and tone for PR comments>",
-      "reviewDone": { "hold": "hold dulu ya, lagi direview", "comments": "done review, ada komentar", "clean": "done review, aman" }
+      "reviewDone": { "hold": "direview code dulu yaa", "comments": "done review, ada komentar", "clean": "done review, aman" }
     }
   ]
 }
