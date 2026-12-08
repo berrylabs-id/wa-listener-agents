@@ -80,30 +80,45 @@ function contextOf(content) {
 
 // ---- recent chat lines -----------------------------------------------------------
 
-// The last lines of each chat, so a follow-up like "role ini ..." is read in the
-// conversation it belongs to. Memory only, never written to disk: a private chat
-// can hold credentials. Direct chats are keyed by phone (LID and phone jids differ).
-const CHAT_KEEP = 12;
-const CHAT_TTL_MS = 24 * 3600_000;
-const chatLog = new Map(); // group jid or phone -> [{ id, who, text, at }]
+// The recent conversation per chat, so a follow-up like "role ini ..." is read
+// in the conversation it belongs to. Kept on disk for 3 days so a restart does
+// not cut it. Credential-shaped text is redacted before it is stored (a private
+// chat can hold credentials) and the file is readable by Berry only.
+// Direct chats are keyed by phone (LID and phone jids differ).
+const CHAT_FILE = join(config.dataDir, 'chat-log.json');
+const CHAT_KEEP = 30;
+const CHAT_TTL_MS = 3 * 24 * 3600_000;
+const chatLog = new Map(existsSync(CHAT_FILE) ? Object.entries(JSON.parse(readFileSync(CHAT_FILE, 'utf8'))) : []); // chat -> [{ id, who, text, at }]
+
+// A message that looks like it carries a credential is not stored at all, not
+// even partly: informal forms ("pass Rahasia123", "pw: ...", "kata sandi ...")
+// slip past pattern-by-pattern masking. Losing some context is the cheaper miss.
+const CREDENTIAL_HINT = [
+  /\b(pass(word)?|pwd?|sandi|pin|otp|token|secret|api ?key|key|kredensial)(nya)?(\s*[:=]\s*\S{4,}|\s+\S*\d\S*)/i,
+  /:\/\/[^\s/:@]+:[^\s/@]+@/,
+];
+function redact(text) {
+  return [...SECRET_LIKE, ...CREDENTIAL_HINT].some((re) => re.test(text)) ? '[pesan disensor: mirip kredensial]' : text;
+}
 
 function note(chat, id, who, text) {
   if (!chat || !text) return;
   const lines = (chatLog.get(chat) ?? []).filter((l) => l.id !== id && Date.now() - l.at < CHAT_TTL_MS);
-  lines.push({ id, who, text: text.slice(0, 500), at: Date.now() });
+  lines.push({ id, who, text: redact(text.slice(0, 1000)), at: Date.now() });
   chatLog.set(chat, lines.slice(-CHAT_KEEP));
+  writeFileSync(CHAT_FILE, JSON.stringify(Object.fromEntries(chatLog)), { mode: 0o600 });
 }
 
 // PR links each person sent, on disk so a restart does not lose which PR a
 // follow-up is about. Links only, never chat text.
 const PRS_FILE = join(config.dataDir, 'recent-prs.json');
-const PR_TTL_MS = 3 * 24 * 3600_000;
+const PR_TTL_MS = CHAT_TTL_MS;
 const recentPrs = existsSync(PRS_FILE) ? JSON.parse(readFileSync(PRS_FILE, 'utf8')) : {}; // phone -> [{ url, at }]
 
 function rememberPrs(phone, urls) {
   if (!urls.length) return;
   const keep = (recentPrs[phone] ?? []).filter((p) => !urls.includes(p.url) && Date.now() - p.at < PR_TTL_MS);
-  recentPrs[phone] = [...keep, ...urls.map((url) => ({ url, at: Date.now() }))].slice(-5);
+  recentPrs[phone] = [...keep, ...urls.map((url) => ({ url, at: Date.now() }))].slice(-10);
   writeFileSync(PRS_FILE, JSON.stringify(recentPrs));
 }
 
@@ -115,14 +130,14 @@ async function chatContext(chat, skipIds, phone) {
   const lines = (chatLog.get(chat) ?? []).filter((l) => !skipIds.has(l.id) && Date.now() - l.at < CHAT_TTL_MS);
   const urls = [
     ...new Set([...(recentPrs[phone] ?? []).filter((p) => Date.now() - p.at < PR_TTL_MS).map((p) => p.url), ...lines.flatMap((l) => prLinks(l.text))]),
-  ].slice(-3);
+  ].slice(-10);
   const reviews = [];
   for (const url of urls) {
     const [, owner, repo, n] = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
     const jq = `.[] | select(.user.login == "${config.ghUser}") | "--- \\(.path):\\(.line // .original_line // "")\n\\(.diff_hunk | split("\n") | .[-6:] | join("\n"))\nBerry: \\(.body)"`;
     const out = await gh(['api', `repos/${owner}/${repo}/pulls/${n}/comments`, '--paginate', '--jq', jq]).catch(() => '');
     const title = await gh(['pr', 'view', url, '--json', 'title', '--jq', '.title']).catch(() => '');
-    reviews.push(`PR ${url} — repo folder ${repo}/ — "${title.trim()}"\n${out.trim().slice(0, 4000) || '(no inline comments from Berry)'}`);
+    reviews.push(`PR ${url} — repo folder ${repo}/ — "${title.trim()}"\n${out.trim().slice(0, 3000) || '(no inline comments from Berry)'}`);
   }
   const parts = [];
   if (lines.length) parts.push(`=== Earlier chat ===\n${lines.map((l) => `${l.who}: ${l.text}`).join('\n')}`);
