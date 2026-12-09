@@ -610,8 +610,27 @@ const COMMAND = /^cc\s+(?:([\w-]+)\s*:\s*)?([\s\S]+)$/i;
 
 const react = (key, text) => sock.sendMessage(key.remoteJid, { react: { text, key } }).catch(() => {});
 
+/** A deleted message leaves the chat log, so nothing treats it as said (e.g. a "request PR" that was taken back). */
+function forget(id) {
+  let changed = false;
+  for (const [k, v] of chatLog) {
+    const kept = v.filter((l) => l.id !== id);
+    if (kept.length !== v.length) {
+      changed = true;
+      if (kept.length) chatLog.set(k, kept);
+      else chatLog.delete(k);
+    }
+  }
+  if (changed) {
+    writeFileSync(CHAT_FILE, JSON.stringify(Object.fromEntries(chatLog)), { mode: 0o600 });
+    log('forgot deleted message', { id });
+  }
+}
+
 async function onOwnMessage(msg) {
   const { key } = msg;
+  const revoked = msg.message?.protocolMessage;
+  if (revoked?.type === 0 && revoked.key?.id) return forget(revoked.key.id); // REVOKE = "delete for everyone"
   const chatJid = key.remoteJid ?? '';
   const text = textOf(extractMessageContent(msg.message)).trim();
 
