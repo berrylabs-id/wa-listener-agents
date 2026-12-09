@@ -6,7 +6,7 @@
 // is merged or closed, printing one JSON line per PR. The listener writes
 // data/pr-merge-events.jsonl when Ali answers "done" in the chat (checked on GitHub, so
 // "done" alone proves nothing); this script reads that file every 15 s and also asks
-// GitHub itself every 10 minutes, in case a PR is merged without a "done".
+// GitHub itself every 2 minutes, in case a PR is merged without a "done".
 // Exit 0 = done, 1 = timeout (default 240 minutes), 2 = usage.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -61,7 +61,7 @@ for (;;) {
   fromEvents();
   if (!finished() && Date.now() >= nextGitHub) {
     fromGitHub();
-    nextGitHub = Date.now() + 10 * 60_000;
+    nextGitHub = Date.now() + 2 * 60_000;
   }
   if (finished() || Date.now() >= deadline) break;
   await new Promise((r) => setTimeout(r, 15_000));
