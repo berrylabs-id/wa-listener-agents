@@ -297,7 +297,7 @@ const prLinks = (text) =>
 // waits on this file, so the agent that sent the request hears about the merge right away.
 // "done" alone proves nothing: only GitHub's state is written.
 const MERGE_EVENTS_FILE = join(config.dataDir, 'pr-merge-events.jsonl');
-const REQUEST_PR = /request PR/i;
+const REQUEST_PR = /request PR|review PR/i;
 
 async function recordMerges(chat) {
   const urls = new Set();

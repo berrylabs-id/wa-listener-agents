@@ -10,7 +10,8 @@
 //   npm run send -- --groups                        list groups (✓ = listed in no-wa.json)
 //   npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid ..."
 //   npm run send -- --pr-request <pr url> [<pr url> ...] [--dry-run]
-//       "<pagi|siang|sore|malam> mas @Ali Lynkid request PR ke dev" + one URL per line, in the PR Review
+//       "<pagi|siang|sore|malam> mas @Ali Lynkid minta tolong review PR ke dev", one URL per line, then
+//       "makasih mas", in the PR Review
 //       group, one bubble. URLs Berry already requested (chat log) are dropped; none left = nothing sent.
 //
 // Only people and groups listed in no-wa.json (groups need "send": true).
@@ -32,7 +33,7 @@ function alreadyRequested() {
   const sent = new Set();
   for (const lines of Object.values(log)) {
     for (const l of lines) {
-      if (l.who !== 'BERRY' || !/request PR/i.test(l.text ?? '')) continue;
+      if (l.who !== 'BERRY' || !/request PR|review PR/i.test(l.text ?? '')) continue;
       for (const m of l.text.matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g)) sent.add(m[0]);
     }
   }
@@ -86,7 +87,7 @@ else if (flag('--pr-request')) {
     console.log('nothing to request');
     process.exit(0);
   }
-  const text = `${greeting()} mas @Ali Lynkid request PR ke dev\n${urls.join('\n')}`;
+  const text = `${greeting()} mas @Ali Lynkid minta tolong review PR ke dev\n${urls.join('\n')}\n\nmakasih mas`;
   req = { cmd: 'send', group: 'PR Review', mention: 'Ali Lynkid', text, dryRun };
 }
 else if (flag('--review')) {
