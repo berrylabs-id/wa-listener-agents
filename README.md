@@ -58,6 +58,7 @@ echo "isi pesan" | npm run send -- "Fajar OO"      # text from stdin
 npm run send -- --resync                           # fetch the contact list again
 npm run send -- --groups                           # groups, listed ones first
 npm run send -- --group "PR Review" --mention "Ali Lynkid" "pagi mas @Ali Lynkid request PR ke dev https://github.com/..."
+npm run send -- --pr-request <pr url> [<pr url> ...] [--dry-run]   # merge request to Ali, see below
 ```
 
 - The target must be **exactly one** saved contact name (case-insensitive). `fajar` with seven Fajars is refused and the candidates are listed; a phone number of a saved contact also works.
@@ -108,3 +109,7 @@ First start opens a QR (`data/qr.png`). Scan it from the phone: WhatsApp > Linke
 - Anyone who can send from this WhatsApp account can run `cc` commands. That is why they stay read-only.
 - Message content is sent to Claude (Anthropic) for drafting. Only list people whose messages may be processed that way.
 - Baileys is an unofficial client. Drafts and `cc` answers go to Berry's own chat, except for `sender` rules, `quick` replies and review results. Keep that list short (people who expect it) and never add bulk sends: an unofficial client that auto-replies a lot raises ban risk.
+
+## Merge requests to Ali
+
+`npm run send -- --pr-request <url> ...` posts one bubble in PR Review: `<pagi|siang|sore|malam> mas @Ali Lynkid request PR ke dev` and one URL per line, nothing else. PR URLs Berry already sent in a "request PR" message (from `data/chat-log.json`) are dropped first, so the same PR is never requested twice; when none are left nothing is sent. The chat log keeps big groups for one day, so the check covers the last day of PR Review.
