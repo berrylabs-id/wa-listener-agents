@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
     "check": "node --test src/*.test.js",
-    "send": "node scripts/send.js"
+    "send": "node scripts/send.js",
+    "wait-merge": "node scripts/wait-merge.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.2",

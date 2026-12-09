@@ -8,7 +8,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -223,6 +223,7 @@ async function handle({ contact, where, parts }) {
   if (quick) {
     await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
     log('quick reply', { name: contact.name, where: where.kind });
+    await recordMerges(last.key.remoteJid).catch((e) => log('merge check failed', e.message));
     return;
   }
 
@@ -289,6 +290,35 @@ const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
 /** PR links in the text that belong to the review org; other orgs are ignored. */
 const prLinks = (text) =>
   [...text.matchAll(PR_LINK)].filter((m) => m[1].toLowerCase() === config.reviewOrg.toLowerCase()).map((m) => m[0]);
+
+// ---- merge events -----------------------------------------------------------------
+// When the merger answers "done" (a quick reply), the PRs Berry asked for in that chat are
+// checked on GitHub and every merged or closed one is appended here once. scripts/wait-merge.js
+// waits on this file, so the agent that sent the request hears about the merge right away.
+// "done" alone proves nothing: only GitHub's state is written.
+const MERGE_EVENTS_FILE = join(config.dataDir, 'pr-merge-events.jsonl');
+const REQUEST_PR = /request PR/i;
+
+async function recordMerges(chat) {
+  const urls = new Set();
+  for (const l of chatLog.get(chat) ?? []) {
+    if (l.who === 'BERRY' && REQUEST_PR.test(l.text)) for (const u of prLinks(l.text)) urls.add(u);
+  }
+  const known = new Set(
+    existsSync(MERGE_EVENTS_FILE)
+      ? readFileSync(MERGE_EVENTS_FILE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).url)
+      : [],
+  );
+  for (const url of urls) {
+    if (known.has(url)) continue;
+    const pr = await gh(['pr', 'view', url, '--json', 'state,mergedAt'])
+      .then((o) => JSON.parse(o))
+      .catch((e) => (log('merge check failed', { url, error: e.message }), null));
+    if (!pr || pr.state === 'OPEN') continue;
+    appendFileSync(MERGE_EVENTS_FILE, JSON.stringify({ url, state: pr.state, mergedAt: pr.mergedAt, at: Date.now() }) + '\n');
+    log('merge recorded', { url, state: pr.state });
+  }
+}
 
 /** gh as Berry's account; the token is fetched per call and never logged. */
 function gh(args) {
