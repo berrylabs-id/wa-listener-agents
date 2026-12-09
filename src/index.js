@@ -217,12 +217,12 @@ async function handle({ contact, where, parts }) {
   const chatKey = where.kind === 'group' ? last.key.remoteJid : contact.phone;
   const context = await chatContext(chatKey, new Set(parts.map((p) => p.msg?.key?.id)), contact.phone);
 
-  // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model.
+  // A fixed answer (e.g. "done ber" -> "makasih mas") needs no model. It is configured per
+  // contact and per group on purpose, so it is sent as text even in a reactOnly group.
   const quick = where.send ? quickReply(contact, where, text, quoted) : '';
   if (quick) {
-    if (where.reactOnly) await react(last.key, '👍');
-    else await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
-    log('quick reply', { name: contact.name, where: where.kind, react: !!where.reactOnly });
+    await typeAndSend(last.key.remoteJid, [quick], { quoted: last });
+    log('quick reply', { name: contact.name, where: where.kind });
     return;
   }
 
